@@ -71,8 +71,15 @@ namespace ONI_Together.Networking.Packets.World
 				return;
 			}
 
+			// Buildings on a client usually have no NetworkIdentity; match them by deterministic id.
+			if (OwnedBuildingIndex.TryApply(NetId, new PlayerId(OwnerId), (OwnershipType)OwnedType, WorldId))
+				return;
+
 			_pending[NetId] = this;
 		}
+
+		/// <summary>True when an update for <paramref name="netId"/> is waiting for its object.</summary>
+		public static bool HasPending(int netId) => _pending.ContainsKey(netId);
 
 		/// <summary>
 		/// Hands over ownership that arrived early, if any is waiting for this object.

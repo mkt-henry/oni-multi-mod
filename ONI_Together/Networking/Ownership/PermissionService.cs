@@ -10,13 +10,41 @@
 	/// </remarks>
 	public sealed class PermissionService : IPermissionService
 	{
-		public static IPermissionService Instance { get; } = new PermissionService(OwnershipRegistry.Instance);
+		public static IPermissionService Instance { get; } =
+			new PermissionService(OwnershipRegistry.Instance, SplitResearch.GameBuildUnlockSource.Instance);
+
+		/// <summary>
+		/// Raised on the host when a player's command is refused: (command, actor, target NetId).
+		/// Optional; used to tell the refused player why (see OwnershipNoticePatches).
+		/// </summary>
+		public static event System.Action<string, PlayerId, int> CommandRefused;
+
+		/// <summary>Reports a refusal to <see cref="CommandRefused"/>. Never throws.</summary>
+		public static void NotifyRefused(string command, PlayerId actor, int netId)
+		{
+			try
+			{
+				CommandRefused?.Invoke(command, actor, netId);
+			}
+			catch (System.Exception e)
+			{
+				ONI_Together.DebugTools.DebugConsole.LogWarning($"[Ownership] Refusal callback failed: {e.Message}");
+			}
+		}
 
 		private readonly IOwnershipRegistry _ownership;
+		private readonly IBuildUnlockSource _unlocks;
 
 		public PermissionService(IOwnershipRegistry ownership)
+			: this(ownership, null)
+		{
+		}
+
+		/// <param name="unlocks">Per-player research; null means every building is unlocked for everyone.</param>
+		public PermissionService(IOwnershipRegistry ownership, IBuildUnlockSource unlocks)
 		{
 			_ownership = ownership;
+			_unlocks = unlocks;
 		}
 
 		/// <summary>
@@ -65,11 +93,15 @@
 		/// Whether the player may order this building type.
 		/// </summary>
 		/// <remarks>
-		/// Always true for now, and deliberately so rather than as a placeholder: this gate exists to
-		/// stop a player ordering something they have not researched, and research is still shared.
-		/// There is nothing to enforce until it is separated, and refusing on a guess would break
-		/// building for everyone.
+		/// Decided from that player's own research (plan R2), so one player researching something does
+		/// not unlock it for the others. Buildings no tech unlocks are always allowed, as in vanilla.
 		/// </remarks>
-		public bool CanOrderBuild(PlayerId actor, string buildingDefId) => true;
+		public bool CanOrderBuild(PlayerId actor, string buildingDefId)
+		{
+			if (_unlocks == null)
+				return true;
+
+			return _unlocks.IsUnlockedFor(actor, buildingDefId);
+		}
 	}
 }
