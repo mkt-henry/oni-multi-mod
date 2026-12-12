@@ -25,7 +25,7 @@ namespace ONI_Together.Patches.GamePatches
 
 			DebugConsole.Log(
 				$"[Build] {BuildStamp.Value} | local={MultiplayerSession.LocalUserID} " +
-				$"host={MultiplayerSession.HostUserID} inSession={MultiplayerSession.InSession}");
+				$"host={MultiplayerSession.HostUserID} inSession={MultiplayerSession.InActiveSession}");
 		}
 
 		/// <summary>Called when a world unloads so the next one logs again.</summary>

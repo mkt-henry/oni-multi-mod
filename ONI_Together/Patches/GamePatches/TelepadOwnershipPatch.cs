@@ -33,7 +33,7 @@ namespace ONI_Together.Patches.GamePatches
 			using var _ = Profiler.Scope();
 
 			// Singleplayer is left exactly as it was: no component, nothing written to the save.
-			if (!MultiplayerSession.InSession) return;
+			if (!MultiplayerSession.InActiveSession) return;
 			if (__instance == null) return;
 
 			try
