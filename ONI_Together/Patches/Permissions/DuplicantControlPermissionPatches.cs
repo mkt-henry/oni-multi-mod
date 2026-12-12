@@ -49,6 +49,7 @@ namespace ONI_Together.Patches.Permissions
 
 			OwnershipRegistry.Instance.TryGetOwner(duplicantNetId, out var owner);
 			OwnershipLog.Denied(command, actor, duplicantNetId, owner);
+			PermissionService.NotifyRefused(command, actor, duplicantNetId);
 			return false;
 		}
 
