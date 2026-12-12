@@ -1285,20 +1285,7 @@ namespace ONI_Together.UI
 				else
 				{
 					MultiplayerSession.ShouldHostAfterLoad = true; // Set flag to start hosting after loading
-
-					string saveForCurrentDlc = SaveLoader.GetLatestSaveForCurrentDLC();
-					bool hasVersionCompatibleSave = !string.IsNullOrEmpty(saveForCurrentDlc) && System.IO.File.Exists(saveForCurrentDlc);
-					if (hasVersionCompatibleSave)
-					{
-						DebugConsole.Log($"[UnityMultiplayerScreen/StartHostingGame] Found existing compatible savefile. Opening load sequence");
-						MainMenu.Instance?.LoadGame();
-						RegisterOnExitLoadScreenTriggers();
-					}
-					else
-					{
-						DebugConsole.Log("$[UnityMultiplayerScreen/StartHostingGame] No saves found! Running new game sequence.");
-						MainMenu.Instance?.NewGame();
-					}
+					ChooseWorldToHost();
 				}
 				Show(false);
 			}
@@ -1319,23 +1306,52 @@ namespace ONI_Together.UI
 			else
 			{
 				MultiplayerSession.ShouldHostAfterLoad = true; // Set flag to start hosting after loading
-
-				string saveForCurrentDlc = SaveLoader.GetLatestSaveForCurrentDLC();
-				bool hasVersionCompatibleSave = !string.IsNullOrEmpty(saveForCurrentDlc) && System.IO.File.Exists(saveForCurrentDlc);
-				if (hasVersionCompatibleSave)
-				{
-					DebugConsole.Log($"[UnityMultiplayerScreen/StartHostingGame] Found existing compatible savefile. Opening load sequence");
-					MainMenu.Instance?.LoadGame();
-					RegisterOnExitLoadScreenTriggers();
-				}
-				else
-				{
-					DebugConsole.Log("$[UnityMultiplayerScreen/StartHostingGame] No saves found! Running new game sequence.");
-					MainMenu.Instance?.NewGame();
-				}
+					ChooseWorldToHost();
 			}
 			Show(false);
 		}
+		/// <summary>
+		/// Main-menu hosting: let the host pick a brand-new world or an existing save.
+		/// ShouldHostAfterLoad must already be set; the lobby opens once the world loads
+		/// (SaveLoaderPatch handles both LoadFromWorldGen and save loads).
+		/// </summary>
+		void ChooseWorldToHost()
+		{
+			using var _ = Profiler.Scope();
+
+			string saveForCurrentDlc = SaveLoader.GetLatestSaveForCurrentDLC();
+			bool hasVersionCompatibleSave = !string.IsNullOrEmpty(saveForCurrentDlc) && System.IO.File.Exists(saveForCurrentDlc);
+			if (!hasVersionCompatibleSave)
+			{
+				DebugConsole.Log("[UnityMultiplayerScreen/ChooseWorldToHost] No saves found. Running new game sequence.");
+				MainMenu.Instance?.NewGame();
+				return;
+			}
+
+			DialogUtil.CreateConfirmDialogFrontend(
+				title: STRINGS.UI.HOSTWORLDCHOICE.TITLE,
+				text: STRINGS.UI.HOSTWORLDCHOICE.TEXT,
+				confirm_text: STRINGS.UI.HOSTWORLDCHOICE.NEW_WORLD,
+				on_confirm: () =>
+				{
+					DebugConsole.Log("[UnityMultiplayerScreen/ChooseWorldToHost] Host chose a new world.");
+					MainMenu.Instance?.NewGame();
+				},
+				cancel_text: STRINGS.UI.HOSTWORLDCHOICE.CANCEL,
+				on_cancel: () =>
+				{
+					MultiplayerSession.ShouldHostAfterLoad = false;
+					OpenFromMainMenu();
+				},
+				configurable_text: STRINGS.UI.HOSTWORLDCHOICE.LOAD_SAVE,
+				on_configurable_clicked: () =>
+				{
+					DebugConsole.Log("[UnityMultiplayerScreen/ChooseWorldToHost] Host chose to load a save.");
+					MainMenu.Instance?.LoadGame();
+					RegisterOnExitLoadScreenTriggers();
+				});
+		}
+
 		void RegisterOnExitLoadScreenTriggers()
 		{
 			using var _ = Profiler.Scope();
