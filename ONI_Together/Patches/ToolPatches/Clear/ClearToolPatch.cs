@@ -1,6 +1,7 @@
 ﻿using HarmonyLib;
 using ONI_Together.Networking;
 using ONI_Together.Networking.Packets.Tools.Clear;
+using ONI_Together.Patches.World;
 using Shared.Profiling;
 
 namespace ONI_Together.Patches.ToolPatches.Clear
@@ -12,7 +13,10 @@ namespace ONI_Together.Patches.ToolPatches.Clear
 		{
 			using var _ = Profiler.Scope();
 
-			if (!MultiplayerSession.InSession)
+			// Synced by cell below; the per-item packets MarkForClear would add are duplicates.
+			ClearablePatches.SuppressItemPackets++;
+
+			if (!MultiplayerSession.InActiveSession)
 				return;
 
 			if (!Grid.IsValidCell(cell))
@@ -23,6 +27,10 @@ namespace ONI_Together.Patches.ToolPatches.Clear
 
 			PacketSender.SendToAllOtherPeers(new ClearPacket { cell = cell, distFromOrigin = distFromOrigin });
 		}
-	}
 
+		public static void Finalizer()
+		{
+			ClearablePatches.SuppressItemPackets--;
+		}
+	}
 }

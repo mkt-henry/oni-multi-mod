@@ -1,13 +1,15 @@
-﻿using ONI_Together.DebugTools;
+using ONI_Together.DebugTools;
 using ONI_Together.Menus;
 using ONI_Together.Misc;
 using ONI_Together.Networking.Components;
 using ONI_Together.Networking.Packets.Architecture;
 using ONI_Together.Patches.ToolPatches;
+using ONI_Together.Networking.OxySync.Components;
 using ONI_Together.UI;
 using Steamworks;
 using System;
 using System.Collections.Generic;
+using Shared;
 using Shared.Profiling;
 using UnityEngine;
 using static STRINGS.GAMEPLAY_EVENTS;
@@ -18,6 +20,7 @@ namespace ONI_Together.Networking.Transport.Steamworks
 	{
 		private static Callback<LobbyCreated_t> _lobbyCreated;
 		private static Callback<GameLobbyJoinRequested_t> _lobbyJoinRequested;
+		private static Callback<GameRichPresenceJoinRequested_t> _richPresenceJoinRequested;
 		private static Callback<LobbyEnter_t> _lobbyEntered;
 		private static Callback<LobbyChatUpdate_t> _lobbyChatUpdate;
 
@@ -56,6 +59,7 @@ namespace ONI_Together.Networking.Transport.Steamworks
 			{
 				_lobbyCreated = Callback<LobbyCreated_t>.Create(OnLobbyCreated);
 				_lobbyJoinRequested = Callback<GameLobbyJoinRequested_t>.Create(OnLobbyJoinRequested);
+				_richPresenceJoinRequested = Callback<GameRichPresenceJoinRequested_t>.Create(OnRichPresenceJoinRequested);
 				_lobbyEntered = Callback<LobbyEnter_t>.Create(OnLobbyEntered);
 				_lobbyChatUpdate = Callback<LobbyChatUpdate_t>.Create(OnLobbyChatUpdate);
 
@@ -113,8 +117,9 @@ namespace ONI_Together.Networking.Transport.Steamworks
 				SteamMatchmaking.LeaveLobby(CurrentLobby);
 				MultiplayerSession.Clear();
 				CurrentLobby = CSteamID.Nil;
+				CurrentLobbyCode = "";
 				MaxLobbySize = 0;
-				SteamRichPresence.Clear();
+				SteamRichPresence.Refresh(force: true);
 
                 SelectToolPatch.UpdateColor();
             }
@@ -129,9 +134,9 @@ namespace ONI_Together.Networking.Transport.Steamworks
 				CurrentLobby = new CSteamID(callback.m_ulSteamIDLobby);
 				DebugConsole.Log($"[SteamLobby] Lobby created: {CurrentLobby}");
 
-				SteamMatchmaking.SetLobbyData(CurrentLobby, "name", SteamFriends.GetPersonaName() + "'s Lobby");
+				SteamMatchmaking.SetLobbyData(CurrentLobby, "name", Utils.GetLocalPlayerName() + "'s Lobby");
 				SteamMatchmaking.SetLobbyData(CurrentLobby, "host", NetworkConfig.GetLocalID().ToString());
-				SteamMatchmaking.SetLobbyData(CurrentLobby, "hostname", SteamFriends.GetPersonaName());
+				SteamMatchmaking.SetLobbyData(CurrentLobby, "hostname", Utils.GetLocalPlayerName());
 
 				SteamMatchmaking.SetLobbyData(CurrentLobby, "relay", ((int)NetworkConfig.transport).ToString());
 				if (NetworkConfig.IsLanConfig())
@@ -160,7 +165,7 @@ namespace ONI_Together.Networking.Transport.Steamworks
 				MultiplayerSession.Clear();
 
 				GameServer.Start();
-				SteamRichPresence.SetLobbyInfo(CurrentLobby, "Multiplayer – Hosting Lobby");
+				SteamRichPresence.Refresh(force: true);
 				_onLobbyCreatedSuccess?.Invoke();
 				_onLobbyCreatedSuccess = null;
 
@@ -190,11 +195,55 @@ namespace ONI_Together.Networking.Transport.Steamworks
             CoroutineRunner.RunOne(CheckLobbyPasswordAfterDelay(lobbyId));
         }
 
+		private static void OnRichPresenceJoinRequested(GameRichPresenceJoinRequested_t callback)
+		{
+			using var _ = Profiler.Scope();
+
+			if (!TryParseConnectString(callback.m_rgchConnect, out ulong parsedLobby))
+			{
+				DebugConsole.LogWarning($"[SteamLobby] Rich presence join: could not parse '{callback.m_rgchConnect}'");
+				return;
+			}
+
+			CSteamID lobbyId = parsedLobby.AsCSteamID();
+			DebugConsole.Log($"[SteamLobby] Joining lobby from Steam rich presence: {lobbyId}");
+			NetworkConfig.UpdateTransport(NetworkConfig.NetworkTransport.STEAMWORKS);
+
+			SteamMatchmaking.RequestLobbyData(lobbyId);
+			CoroutineRunner.RunOne(CheckLobbyPasswordAfterDelay(lobbyId));
+		}
+
+		private static bool TryParseConnectString(string connect, out ulong lobbyId)
+		{
+			lobbyId = 0;
+
+			if (string.IsNullOrWhiteSpace(connect))
+				return false;
+
+			string[] parts = connect.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+			for (int i = 0; i < parts.Length; i++)
+			{
+				if (parts[i] == "+connect_lobby" && i + 1 < parts.Length && ulong.TryParse(parts[i + 1], out lobbyId))
+					return true;
+			}
+
+			if (connect.IndexOf(' ') < 0)
+			{
+				if (connect.Length > 8)
+					return ulong.TryParse(connect, out lobbyId);
+
+				if (LobbyCodeHelper.TryParseCode(connect, out lobbyId))
+					return true;
+			}
+
+			return ulong.TryParse(connect, out lobbyId);
+		}
+
         private static System.Collections.IEnumerator CheckLobbyPasswordAfterDelay(CSteamID lobbyId)
         {
 	        using var _ = Profiler.Scope();
 
-            yield return new WaitForSeconds(0.5f);
+            yield return new WaitForSecondsRealtime(0.5f);
 
             // Check if lobby requires password
             string hasPassword = SteamMatchmaking.GetLobbyData(lobbyId, "has_password");
@@ -218,15 +267,27 @@ namespace ONI_Together.Networking.Transport.Steamworks
 			CurrentLobby = new CSteamID(callback.m_ulSteamIDLobby);
 			DebugConsole.Log($"[SteamLobby] Entered lobby: {CurrentLobby}");
 
+			CurrentLobbyCode = SteamMatchmaking.GetLobbyData(CurrentLobby, "lobby_code");
+			if (string.IsNullOrEmpty(CurrentLobbyCode))
+				CurrentLobbyCode = LobbyCodeHelper.GenerateCode(CurrentLobby.m_SteamID);
+
 			MultiplayerSession.Clear();
 
 			string hostStr = SteamMatchmaking.GetLobbyData(CurrentLobby, "host");
 			if (ulong.TryParse(hostStr, out ulong hostId))
 			{
 				MultiplayerSession.SetHost(hostId);
+
+				string hostName = GetHostName(CurrentLobby);
+				if (!string.IsNullOrWhiteSpace(hostName) && hostName != "Unknown Host")
+					MultiplayerSession.KnownPlayerNames[hostId] = hostName;
 			}
 
-			SteamRichPresence.SetLobbyInfo(CurrentLobby, "Multiplayer – In Lobby");
+			ulong localId = NetworkConfig.GetLocalID();
+			if (localId != 0)
+				MultiplayerSession.KnownPlayerNames[localId] = Utils.GetLocalPlayerName();
+
+			SteamRichPresence.Refresh(force: true);
 			_onLobbyJoined?.Invoke(CurrentLobby);
 			RefreshLobbyMembers();
 
@@ -243,7 +304,6 @@ namespace ONI_Together.Networking.Transport.Steamworks
 			ulong userId = callback.m_ulSteamIDUserChanged;
 			CSteamID user = userId.AsCSteamID();
 			EChatMemberStateChange stateChange = (EChatMemberStateChange)callback.m_rgfChatMemberStateChange;
-			string name = SteamFriends.GetFriendPersonaName(user);
 
 			if ((stateChange & EChatMemberStateChange.k_EChatMemberStateChangeEntered) != 0)
 			{
@@ -259,16 +319,20 @@ namespace ONI_Together.Networking.Transport.Steamworks
                     MultiplayerSession.ConnectedPlayers.Add(userId, new MultiplayerPlayer(user.m_SteamID));
                 }
 
-				DebugConsole.Log($"[SteamLobby] {name} joined the lobby.");
-				ChatScreen.PendingMessage pending = ChatScreen.GeneratePendingMessage(string.Format(STRINGS.UI.MP_CHATWINDOW.CHAT_CLIENT_JOINED, name));
-				ChatScreen.QueueMessage(pending);
-                Game.Instance?.Trigger(MP_HASHES.OnPlayerJoined);
+				// The join chat message is sent by ClientReadyStatusPacket once
+				// the player's display name is known.
+				DebugConsole.Log($"[SteamLobby] {Utils.GetPlayerDisplayName(userId)} joined the lobby.");
+                var boxedId = Boxed<ulong>.Get(userId);
+				Game.Instance?.Trigger(MP_HASHES.OnPlayerJoined, boxedId);
+				boxedId.Release();
             }
 
 			if ((stateChange & EChatMemberStateChange.k_EChatMemberStateChangeLeft) != 0 ||
 					(stateChange & EChatMemberStateChange.k_EChatMemberStateChangeDisconnected) != 0 ||
 					(stateChange & EChatMemberStateChange.k_EChatMemberStateChangeKicked) != 0)
 			{
+				string name = Utils.GetPlayerDisplayName(userId);
+
 				if (MultiplayerSession.ConnectedPlayers.TryGetValue(userId, out var p))
 					p.Connection = null;
 
@@ -276,11 +340,14 @@ namespace ONI_Together.Networking.Transport.Steamworks
 
 				RefreshLobbyMembers();
 				DebugConsole.Log($"[SteamLobby] {name} left the lobby.");
-                ChatScreen.PendingMessage pending = ChatScreen.GeneratePendingMessage(string.Format(STRINGS.UI.MP_CHATWINDOW.CHAT_CLIENT_LEFT, name));
-                ChatScreen.QueueMessage(pending);
+                OxySyncChat.AddSystemMessage(string.Format(STRINGS.UI.MP_CHATWINDOW.CHAT_CLIENT_LEFT, name));
                 Utils.PauseSimOnPlayerLeft();
-                Game.Instance?.Trigger(MP_HASHES.OnPlayerLeft);
+				var boxedId = Boxed<ulong>.Get(userId);
+				Game.Instance?.Trigger(MP_HASHES.OnPlayerLeft, boxedId);
+				boxedId.Release();
             }
+
+			SteamRichPresence.Refresh(force: true);
 		}
 
 		public static void JoinLobby(CSteamID lobbyId, Action<CSteamID> onJoinedLobby = null, string password = null)
@@ -497,7 +564,7 @@ namespace ONI_Together.Networking.Transport.Steamworks
 				SteamMatchmaking.SetLobbyData(CurrentLobby, "colony_name", colonyName);
 
 				// Get current cycle
-				int cycle = GameClock.Instance != null ? GameClock.Instance.GetCycle() : 0;
+				int cycle = GameClock.Instance != null ? GameClock.Instance.GetCycle() + 1 : 0;
 				SteamMatchmaking.SetLobbyData(CurrentLobby, "cycle", cycle.ToString());
 
 				// Get duplicant counts (alive vs total)
@@ -653,27 +720,20 @@ namespace ONI_Together.Networking.Transport.Steamworks
 			_onLobbyListReceived = null;
 		}
 
-		private static string GetHostName(CSteamID lobbyId)
+		public static string GetHostName(CSteamID lobbyId)
 		{
 			using var _ = Profiler.Scope();
+
+			string hostname = SteamMatchmaking.GetLobbyData(lobbyId, "hostname");
+			if (!string.IsNullOrEmpty(hostname))
+				return Utils.TruncateLocalPlayerName(hostname);
 
 			string hostStr = SteamMatchmaking.GetLobbyData(lobbyId, "host");
 			if (ulong.TryParse(hostStr, out ulong hostId))
 			{
-				CSteamID hostSteamId = new CSteamID(hostId);
-				bool isFriend = hostSteamId.IsValid() && SteamFriends.HasFriend(hostSteamId, EFriendFlags.k_EFriendFlagImmediate);
-				if (isFriend)
-				{
-					// Return the name the user has on our friends list
-					return SteamFriends.GetFriendPersonaName(new CSteamID(hostId));
-                }
-			}
-
-			// Displays the users public username
-            string hostname = SteamMatchmaking.GetLobbyData(lobbyId, "hostname");
-			if(!string.IsNullOrEmpty(hostname))
-			{
-				return Utils.TrucateName(hostname); // If the name is > x then truncate
+				string sessionName = Utils.GetPlayerDisplayName(hostId);
+				if (!string.IsNullOrWhiteSpace(sessionName) && sessionName != "Player")
+					return sessionName;
 			}
 
 			return "Unknown Host";

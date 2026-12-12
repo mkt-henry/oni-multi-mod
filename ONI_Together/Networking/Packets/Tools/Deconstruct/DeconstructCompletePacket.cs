@@ -37,10 +37,20 @@ namespace ONI_Together.Networking.Packets.Tools.Deconstruct
 			if (go == null)
 				return;
 
-			if (go.TryGetComponent<Deconstructable>(out var deconstructable) && !deconstructable.HasBeenDestroyed)
+			if (go.TryGetComponent<Deconstructable>(out var deconstructable))
 			{
-				DebugConsole.Log($"[DeconstructCompletePacket] Forcing deconstruct at cell {Cell} on objectlayer {ObjectLayer} on client.");
-				deconstructable.ForceDestroyAndGetMaterials();
+				if (!deconstructable.HasBeenDestroyed)
+				{
+					DebugConsole.Log($"[DeconstructCompletePacket] Removing deconstructed object at cell {Cell} on objectlayer {ObjectLayer} on client.");
+					// Material drops are host authoritative. Running the full deconstruction
+					// path again can access storage after cleanup (the coat rack crash).
+					go.DeleteObject();
+				}
+			}
+			else if (go.GetComponent<BuildingComplete>() != null || go.GetComponent<Constructable>() != null)
+			{
+				DebugConsole.Log($"[DeconstructCompletePacket] Removing destroyed building at cell {Cell} on objectlayer {ObjectLayer} on client.");
+				go.DeleteObject();
 			}
 		}
 	}

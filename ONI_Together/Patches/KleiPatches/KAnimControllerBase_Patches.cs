@@ -21,7 +21,20 @@ namespace ONI_Together.Patches.KleiPatches
 		static bool _allowedToPlayAnims = false;
 		public static void AllowAnims() => _allowedToPlayAnims = true;
 		public static void ForbidAnims() => _allowedToPlayAnims = false;
-		public static bool CanPlayAnims => true;// (MultiplayerSession.InSession && MultiplayerSession.IsClient) ? _allowedToPlayAnims : true;
+		public static bool CanPlayAnims => true;
+
+		private static bool CanPlayForInstance(KAnimControllerBase instance)
+		{
+			if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsClient)
+				return true;
+			if (_allowedToPlayAnims)
+				return true;
+			if (instance != null && instance.gameObject != null &&
+				instance.gameObject.TryGetComponent<KPrefabID>(out var id) &&
+				id.HasTag(GameTags.BaseMinion))
+				return false;
+			return true;
+		}
 
 
 
@@ -32,7 +45,7 @@ namespace ONI_Together.Patches.KleiPatches
 		{
 			using var _ = Profiler.Scope();
 
-			if (!MultiplayerSession.InSession || MultiplayerSession.IsClient)
+			if (!MultiplayerSession.InActiveSession || MultiplayerSession.IsClient)
 				return;
 			if (__instance.gameObject.IsNullOrDestroyed() || !__instance.gameObject.TryGetComponent<KPrefabID>(out var id))
 				return;
@@ -63,13 +76,13 @@ namespace ONI_Together.Patches.KleiPatches
 
 				try
 				{
-					if (!MultiplayerSession.InSession)
+					if (!MultiplayerSession.InActiveSession)
 						return true;
 					if (__instance.IsNullOrDestroyed() || !__instance.enabled) return CanPlayAnims;
 
 					if(MultiplayerSession.IsHost)
 						SendAnimPacketToClients(__instance, false, [anim_name],mode,speed,time_offset);
-					return CanPlayAnims;
+					return CanPlayForInstance(__instance);
 				}
 				catch (Exception ex)
 				{
@@ -90,12 +103,12 @@ namespace ONI_Together.Patches.KleiPatches
 
 				try
 				{
-					if (!MultiplayerSession.InSession)
+					if (!MultiplayerSession.InActiveSession)
 						return true;
 					if (__instance.IsNullOrDestroyed() || !__instance.enabled) return CanPlayAnims;
 					if (MultiplayerSession.IsHost)
 						SendAnimPacketToClients(__instance, false, anim_names, mode);
-					return CanPlayAnims;
+					return CanPlayForInstance(__instance);
 				}
 				catch (Exception ex)
 				{
@@ -116,12 +129,12 @@ namespace ONI_Together.Patches.KleiPatches
 
 				try
 				{
-					if (!MultiplayerSession.InSession)
+					if (!MultiplayerSession.InActiveSession)
 						return true;
 					if (__instance.IsNullOrDestroyed() || !__instance.enabled) return CanPlayAnims;
 					if (MultiplayerSession.IsHost)
 						SendAnimPacketToClients(__instance, true, [anim_name], mode, speed, time_offset);
-					return CanPlayAnims;
+					return CanPlayForInstance(__instance);
 				}
 				catch (Exception ex)
 				{
@@ -148,7 +161,6 @@ namespace ONI_Together.Patches.KleiPatches
 			else
 				DebugConsole.LogWarning("could not find anim " + kanim);
 
-			Console.WriteLine("Adding Kanim Override " + kanim);
 			TogglingOverrideFromPacket = false;
 		}
 
@@ -163,7 +175,6 @@ namespace ONI_Together.Patches.KleiPatches
 			}
 			else
 				DebugConsole.LogWarning("could not find anim " + kanim);
-			Console.WriteLine("Removing Kanim Override " + kanim);
 			TogglingOverrideFromPacket = false;
 		}
 
@@ -177,7 +188,7 @@ namespace ONI_Together.Patches.KleiPatches
 
 				try
 				{
-					if (!MultiplayerSession.InSession) return kanim_file != null;
+					if (!MultiplayerSession.InActiveSession) return kanim_file != null;
 
 					//leave to minions for now, potentially remove later
 					if (!__instance.HasTag(GameTags.BaseMinion))
@@ -186,7 +197,6 @@ namespace ONI_Together.Patches.KleiPatches
 					if (MultiplayerSession.IsClient)
 						return TogglingOverrideFromPacket;
 
-					Console.WriteLine("sending addAnimOveridePacket");
 					PacketSender.SendToAllClients(new ToggleAnimOverridePacket(__instance.gameObject, kanim_file, priority));
 					return kanim_file != null;
 				}
@@ -207,7 +217,7 @@ namespace ONI_Together.Patches.KleiPatches
 
 				try
 				{
-					if (!MultiplayerSession.InSession) return kanim_file != null;
+					if (!MultiplayerSession.InActiveSession) return kanim_file != null;
 
 					//leave to minions for now, potentially remove later
 					if (!__instance.HasTag(GameTags.BaseMinion))
@@ -216,7 +226,6 @@ namespace ONI_Together.Patches.KleiPatches
 					if (MultiplayerSession.IsClient)
 						return TogglingOverrideFromPacket;
 
-					Console.WriteLine("sending removeAnimOveridePacket");
 					PacketSender.SendToAllClients(new ToggleAnimOverridePacket(__instance.gameObject, kanim_file));
 					return kanim_file != null;
 				}

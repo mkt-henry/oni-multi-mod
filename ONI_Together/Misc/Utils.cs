@@ -6,6 +6,7 @@ using ONI_Together.Networking;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Net;
 using System.Reflection;
 using System.Text;
@@ -23,6 +24,12 @@ namespace ONI_Together.Misc
 		/// Note: We might be wiling to receive larger messages, and our peer might, too.
 		/// </summary>
 		public static int MaxSteamNetworkingSocketsMessageSizeSend = 512 * 1024;
+
+		/// <summary>
+		/// Maximum length of a player name sent over the network / shown in UI.
+		/// Longer names are truncated with a "..." suffix.
+		/// </summary>
+		public const int MaxLocalPlayerNameLength = 16;
 
 		/// <summary>
 		/// Force quites the game without the Klei metrics that can cause crashes
@@ -192,7 +199,7 @@ namespace ONI_Together.Misc
 		{
 			using var _ = Profiler.Scope();
 
-			if (!MultiplayerSession.InSession || !MultiplayerSession.IsHost)
+			if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsHost)
 				return false;
 			if (behavior.IsNullOrDestroyed() || behavior.gameObject.IsNullOrDestroyed())
 				return false;
@@ -385,11 +392,53 @@ namespace ONI_Together.Misc
         {
 	        using var _ = Profiler.Scope();
 
-            if (SteamManager.Initialized)
-            {
-                return Steamworks.SteamFriends.GetPersonaName();
-            }
-            return $"Player {NetworkConfig.GetLocalID()}";
+            string displayName = Configuration.Instance.Host.LanSettings.DisplayName;
+            if (!string.IsNullOrWhiteSpace(displayName))
+                return TruncateLocalPlayerName(displayName);
+
+            ulong localId = NetworkConfig.GetLocalID();
+            return TruncateLocalPlayerName(
+                localId > 0 && localId <= byte.MaxValue ? $"Player {localId}" : "Player");
+        }
+
+        /// <summary>
+        /// Resolves the display name for a player without consulting Steam
+        /// persona names. Remote names arrive through the ready/cursor/chat
+        /// packets and are cached in MultiplayerSession.KnownPlayerNames.
+        /// </summary>
+        public static string GetPlayerDisplayName(ulong playerId)
+        {
+            using var _ = Profiler.Scope();
+
+            if (playerId == 0)
+                return "Player";
+
+            if (playerId == NetworkConfig.GetLocalID())
+                return GetLocalPlayerName();
+
+            if (MultiplayerSession.KnownPlayerNames.TryGetValue(playerId, out string known)
+                && !string.IsNullOrWhiteSpace(known))
+                return TruncateLocalPlayerName(known);
+
+            MultiplayerPlayer player = MultiplayerSession.GetPlayer(playerId);
+            if (player != null && !string.IsNullOrWhiteSpace(player.PlayerName))
+                return TruncateLocalPlayerName(player.PlayerName);
+
+            // Steam ids are large enough to be unreadable; use the generic
+            // fallback until the real display name arrives.
+            return playerId <= byte.MaxValue ? $"Player {playerId}" : "Player";
+        }
+
+        public static string TruncateLocalPlayerName(string name)
+        {
+            if (string.IsNullOrEmpty(name) || name.Length <= MaxLocalPlayerNameLength)
+                return name;
+
+            int end = MaxLocalPlayerNameLength - 3;
+            if (char.IsHighSurrogate(name[end - 1]))
+                end--;
+
+            return name.Substring(0, end) + "...";
         }
 
         public static ulong NilUlong()
@@ -457,6 +506,58 @@ namespace ONI_Together.Misc
 				SpeedControlScreen.Instance.TogglePause(false);
         }
 
+        public static string CompressString(string text)
+        {
+	        if (string.IsNullOrEmpty(text)) return string.Empty;
+	        
+	        byte[] buffer = Encoding.UTF8.GetBytes(text);
+	        var memoryStream = new MemoryStream();
+	        using (var gZipStream = new GZipStream(memoryStream, CompressionMode.Compress, true))
+	        {
+		        gZipStream.Write(buffer, 0, buffer.Length);
+	        }
+
+	        memoryStream.Position = 0;
+
+	        var compressedData = new byte[memoryStream.Length];
+	        memoryStream.Read(compressedData, 0, compressedData.Length);
+
+	        var gZipBuffer = new byte[compressedData.Length + 4];
+	        Buffer.BlockCopy(compressedData, 0, gZipBuffer, 4, compressedData.Length);
+	        Buffer.BlockCopy(BitConverter.GetBytes(buffer.Length), 0, gZipBuffer, 0, 4);
+	        return Convert.ToBase64String(gZipBuffer);
+        }
+    
+        public static string DecompressString(string compressedText)
+        {
+	        if(string.IsNullOrEmpty(compressedText)) return string.Empty;
+	        
+	        try
+	        {
+		        //return compressedText.Trim('`');
+		        byte[] gZipBuffer = Convert.FromBase64String(compressedText);
+		        using (var memoryStream = new MemoryStream())
+		        {
+			        int dataLength = BitConverter.ToInt32(gZipBuffer, 0);
+			        memoryStream.Write(gZipBuffer, 4, gZipBuffer.Length - 4);
+
+			        var buffer = new byte[dataLength];
+
+			        memoryStream.Position = 0;
+			        using (var gZipStream = new GZipStream(memoryStream, CompressionMode.Decompress))
+			        {
+				        gZipStream.Read(buffer, 0, buffer.Length);
+			        }
+
+			        return Encoding.UTF8.GetString(buffer);
+		        }
+	        }
+	        catch (Exception ex) 
+	        {
+		        return string.Empty;
+	        }
+        }
+        
         #region SaveLoadRoot Extensions
         private static readonly FieldInfo optionalComponentListField =
 				typeof(SaveLoadRoot).GetField("m_optionalComponentTypeNames", BindingFlags.NonPublic | BindingFlags.Instance);

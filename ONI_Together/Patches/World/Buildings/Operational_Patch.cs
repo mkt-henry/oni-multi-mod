@@ -23,7 +23,7 @@ namespace ONI_Together.Patches.World.Buildings
 			{
 				using var _ = Profiler.Scope();
 
-				if (!MultiplayerSession.InSession || !MultiplayerSession.IsHost)
+				if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsHost)
 					return;
 				if (__instance.IsNullOrDestroyed())
 					return;
@@ -37,7 +37,7 @@ namespace ONI_Together.Patches.World.Buildings
 			{
 				using var _ = Profiler.Scope();
 
-				if (!MultiplayerSession.InSession || !MultiplayerSession.IsHost)
+				if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsHost)
 					return;
 				if (__instance.IsNullOrDestroyed())
 					return;
@@ -51,7 +51,7 @@ namespace ONI_Together.Patches.World.Buildings
 			{
 				using var _ = Profiler.Scope();
 
-				if (!MultiplayerSession.InSession || !MultiplayerSession.IsHost)
+				if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsHost)
 					return;
 				if (__instance.IsNullOrDestroyed())
 					return;
@@ -66,14 +66,20 @@ namespace ONI_Together.Patches.World.Buildings
 		/// </summary>
 		///
 
-		[HarmonyPatch(typeof(Operational), nameof(Operational.IsOperational), MethodType.Getter)]
+        [HarmonyPatch(typeof(Operational), nameof(Operational.IsOperational), MethodType.Getter)]
         public class Operational_IsOperational_Patch
         {
             public static bool Prefix(Operational __instance, ref bool __result)
             {
 	            using var _ = Profiler.Scope();
 
-                if (!MultiplayerSession.IsClient)
+                if (__instance.IsNullOrDestroyed())
+                {
+                    __result = false;
+                    return false;
+                }
+
+                if (!MultiplayerSession.IsClient || !__instance.isSpawned)
                     return true;
 
                 if(__instance.TryGetComponent<ClientReceiver_Operational>(out var wrap))
@@ -93,7 +99,13 @@ namespace ONI_Together.Patches.World.Buildings
 			{
 				using var _ = Profiler.Scope();
 
-				if (!MultiplayerSession.IsClient)
+                if (__instance.IsNullOrDestroyed())
+                {
+                    __result = false;
+                    return false;
+                }
+
+				if (!MultiplayerSession.IsClient || !__instance.isSpawned)
 					return true;
 
 				if (__instance.TryGetComponent<ClientReceiver_Operational>(out var wrap))
@@ -104,14 +116,20 @@ namespace ONI_Together.Patches.World.Buildings
 				return true;
 			}
 		}
-		[HarmonyPatch(typeof(Operational), nameof(Operational.IsFunctional), MethodType.Getter)]
+        [HarmonyPatch(typeof(Operational), nameof(Operational.IsFunctional), MethodType.Getter)]
 		public class Operational_IsFunctional_Patch
 		{
 			public static bool Prefix(Operational __instance, ref bool __result)
 			{
 				using var _ = Profiler.Scope();
 
-				if (!MultiplayerSession.IsClient)
+                if (__instance.IsNullOrDestroyed())
+                {
+                    __result = false;
+                    return false;
+                }
+
+				if (!MultiplayerSession.IsClient || !__instance.isSpawned)
 					return true;
 
 				if (__instance.TryGetComponent<ClientReceiver_Operational>(out var wrap))

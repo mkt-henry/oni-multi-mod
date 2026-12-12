@@ -51,7 +51,7 @@ namespace ONI_Together.Networking.Components
 			if (!Utils.IsInGame())
 				return;
 
-			if (!MultiplayerSession.InSession || !MultiplayerSession.LocalUserID.IsValid())
+			if (!MultiplayerSession.InActiveSession || !MultiplayerSession.LocalUserID.IsValid())
 				return;
 
 			bool ctrlHeld = Input.GetKey(KeyCode.LeftControl);
@@ -282,14 +282,7 @@ namespace ONI_Together.Networking.Components
 		{
 			using var _ = Profiler.Scope();
 
-			if (NetworkConfig.IsSteamConfig() && SteamFriends.HasFriend(playerID.AsCSteamID(), EFriendFlags.k_EFriendFlagImmediate))
-				return SteamFriends.GetFriendPersonaName(playerID.AsCSteamID());
-
-			var player = MultiplayerSession.GetPlayer(playerID);
-			if (player != null)
-				return player.PlayerName;
-
-			return $"Player {playerID}";
+			return Utils.GetPlayerDisplayName(playerID);
 		}
 
 		private Vector3 GetWorldMousePosition()

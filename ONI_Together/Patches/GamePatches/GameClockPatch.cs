@@ -1,9 +1,8 @@
-﻿using HarmonyLib;
+using HarmonyLib;
 using ONI_Together.DebugTools;
 using ONI_Together.Networking;
-using ONI_Together.Networking.Packets.World;
+using ONI_Together.Networking.OxySync.Components;
 using System;
-using System.Collections;
 using Shared.Profiling;
 using UnityEngine;
 
@@ -21,9 +20,13 @@ namespace ONI_Together.Patches.GamePatches
 		[HarmonyPostfix]
 		public static void OnPrefabInit_Postfix(GameClock __instance)
 		{
-			// Initialize as what the game starts at.
 			_lastSentTime = __instance.GetTime();
 			_lastCycle = __instance.GetCycle();
+			GameServerHardSync.ResetCycleCounter();
+
+			// Attach OxySync time sync component directly to GameClock
+			if (!__instance.TryGetComponent<GameTimeSyncer>(out var gtsc))
+				__instance.gameObject.AddComponent<GameTimeSyncer>();
         }
 
 		[HarmonyPatch(nameof(GameClock.OnDeserialized))]
@@ -33,30 +36,15 @@ namespace ONI_Together.Patches.GamePatches
             // Save loaded
             _lastSentTime = __instance.GetTime();
             _lastCycle = __instance.GetCycle();
+            GameServerHardSync.ResetCycleCounter();
         }
 
-		// Prevent clients from running AddTime
+		// Allow clients to advance time smoothly locally; host sync will correct drift
 		[HarmonyPatch(nameof(GameClock.AddTime))]
 		[HarmonyPrefix]
 		public static bool AddTime_Prefix()
 		{
-			using var _ = Profiler.Scope();
-
-			try
-			{
-				if (!MultiplayerSession.InSession)
-					return true;
-
-				if (MultiplayerSession.IsClient && !allowAddTimeForSetTime)
-					return false;
-
-				return true;
-			}
-			catch (Exception ex)
-			{
-				DebugConsole.LogError($"[GameClockPatch.AddTime_Prefix] {ex}");
-				return true;
-			}
+			return true;
 		}
 
 		// Host logic: send WorldCyclePacket every 1s and trigger HardSync at cycle start
@@ -68,49 +56,49 @@ namespace ONI_Together.Patches.GamePatches
 
 			try
 			{
-				if (!MultiplayerSession.InSession || !MultiplayerSession.IsHost)
+				if (!MultiplayerSession.InActiveSession || !MultiplayerSession.IsHost)
 					return;
 
 				float currentTime = __instance.GetTime();
+				int currentCycle = __instance.GetCycle();
+				bool cycleChanged = currentCycle != _lastCycle;
 
-				// 1. Broadcast world time every 1s
-				if (currentTime - _lastSentTime >= 1f)
+				// 1. Broadcast world time every 1s (in-game or if time jumped backwards on save load)
+				// and immediately on cycle transitions.
+				if (cycleChanged || Mathf.Abs(currentTime - _lastSentTime) >= 1f)
 				{
 					_lastSentTime = currentTime;
+					float cycleTime = __instance.GetTimeSinceStartOfCycle();
 
-					PacketSender.SendToAllClients(new WorldCyclePacket
+					GameTimeSyncer.Instance?.BroadcastTime(currentCycle, cycleTime);
+
+					if (MultiplayerSession.ConnectedPlayers.Count > 0)
 					{
-						Cycle = __instance.GetCycle(),
-						CycleTime = __instance.GetTimeSinceStartOfCycle()
-					}, PacketSendMode.Unreliable);
+						PacketSender.SendToAllClients(new ONI_Together.Networking.Packets.World.WorldCyclePacket
+						{
+							Cycle = currentCycle,
+							CycleTime = cycleTime
+						}, cycleChanged ? PacketSendMode.Reliable : PacketSendMode.Unreliable);
+					}
 				}
 
-				// 2. Trigger HardSync at the start of a new cycle
-				int currentCycle = __instance.GetCycle();
-				if (currentCycle != _lastCycle)
+				// 2. Trigger HardSync at the configured cycle interval
+				if (cycleChanged)
 				{
 					_lastCycle = currentCycle;
 
 					GameServerHardSync.hardSyncDoneThisCycle = false;
 
-					DebugConsole.Log($"[HardSync] New cycle detected ({currentCycle}) — Hard Sync disabled.");
+					int interval = Configuration.Instance.Host.Server.GetHardSyncCycleInterval();
+					DebugConsole.Log($"[HardSync] New cycle detected ({currentCycle}) — auto hard sync interval: {interval} cycle(s).");
 
-                    if (Configuration.Instance.HardSyncOnCycleStart)
-                        CoroutineRunner.RunOne(DelayedHardSync());
+					GameServerHardSync.NotifyCycleStarted();
 				}
 			}
 			catch (Exception ex)
 			{
 				DebugConsole.LogError($"[GameClockPatch.AddTime_Postfix] {ex}");
 			}
-		}
-
-		private static IEnumerator DelayedHardSync()
-		{
-			using var _ = Profiler.Scope();
-
-			yield return new WaitForSecondsRealtime(5f); // wait to ensure ONI's autosave completes (generous wait time)
-			GameServerHardSync.PerformHardSync(false);
 		}
 	}
 }

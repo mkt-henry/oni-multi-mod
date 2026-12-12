@@ -206,14 +206,14 @@ namespace ONI_Together.Networking.Packets.World
 			{
 				yield return null;
 
-				if (!MultiplayerSession.InSession || MultiplayerSession.IsHost)
+				if (!MultiplayerSession.InActiveSession || MultiplayerSession.IsHost)
 					yield break;
 
 				if (packet.TryApply())
 					yield break;
 			}
 
-			DebugConsole.LogWarning($"[WorkableProgressPacket] Failed to resolve target {packet.TargetNetId} ({packet.TargetTypeName})");
+			// Target finished or removed before retries completed; avoid spamming Player.log.
 		}
 	}
 }

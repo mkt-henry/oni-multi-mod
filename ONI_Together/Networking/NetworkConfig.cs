@@ -5,6 +5,7 @@ using System.Text;
 using System.Threading.Tasks;
 using ONI_Together.Misc;
 using ONI_Together.Networking.Transport;
+using ONI_Together.Networking.Transport.External;
 using ONI_Together.Networking.Transport.Lan;
 using ONI_Together.Networking.Transport.Steam;
 using Steamworks;
@@ -16,6 +17,7 @@ using Shared.Profiling;
 using ONI_Together.Patches.ToolPatches;
 using UnityEngine;
 using System.Collections;
+using Shared;
 
 namespace ONI_Together.Networking
 {
@@ -31,13 +33,33 @@ namespace ONI_Together.Networking
         public enum NetworkTransport
         {
             STEAMWORKS = 0,
-            RIPTIDE = 1,
+            LITENETLIB = 1,
+            CUSTOM = 3
         }
-        public static NetworkTransport transport { get; private set; } = NetworkTransport.RIPTIDE;
+        public static NetworkTransport transport { get; private set; } = NetworkTransport.LITENETLIB;
 
-        public static TransportServer TransportServer { get; set; } = new RiptideServer();
-        public static TransportClient TransportClient { get; set; } = new RiptideClient();
-        public static TransportPacketSender TransportPacketSender { get; set; } = new RiptidePacketSender();
+        /// <summary>Stable id of the active transport ("steamworks", "litenetlib", or a custom id).</summary>
+        public static string TransportId { get; private set; } = "litenetlib";
+
+        /// <summary>The registered custom provider when <see cref="transport"/> is <see cref="NetworkTransport.CUSTOM"/>.</summary>
+        public static ExternalTransportProvider ActiveExternalProvider { get; private set; }
+
+        public static TransportServer TransportServer { get; set; } = new LiteNetLibServer();
+        public static TransportClient TransportClient { get; set; } = new LiteNetLibClient();
+        public static TransportPacketSender TransportPacketSender { get; set; } = new LiteNetLibPacketSender();
+
+        public static bool IsCustomConfig => transport == NetworkTransport.CUSTOM;
+
+        public static bool IsDirectConfig
+        {
+            get
+            {
+                if (transport == NetworkTransport.LITENETLIB)
+                    return true;
+
+                return transport == NetworkTransport.CUSTOM && ActiveExternalProvider?.IsDirect == true;
+            }
+        }
 
         public static readonly int LOBBY_SIZE_MIN = 2;
         public static readonly int LOBBY_SIZE_DEFAULT = 4;
@@ -54,9 +76,17 @@ namespace ONI_Together.Networking
                     UpdateTransport(NetworkTransport.STEAMWORKS);
                     StartSteamServer();
                     break;
-                case NetworkTransport.RIPTIDE:
-                    UpdateTransport(NetworkTransport.RIPTIDE);
-                    CoroutineRunner.RunOne(StartRawDelayed(1f)); // Wait 1 second (prevents timeouts when hosting after loading... doesn't work on crap hardware)
+                case NetworkTransport.LITENETLIB:
+                    UpdateTransport(transport);
+                    CoroutineRunner.RunOne(StartRawDelayed(0.5f));
+                    break;
+                case NetworkTransport.CUSTOM:
+                    if (ActiveExternalProvider == null)
+                    {
+                        DebugConsole.LogError("[NetworkConfig] Cannot start: no custom transport is prepared.");
+                        return;
+                    }
+                    CoroutineRunner.RunOne(StartRawDelayed(0.5f));
                     break;
             }
         }
@@ -86,7 +116,7 @@ namespace ONI_Together.Networking
             }
             catch (Exception ex)
             {
-                DebugConsole.LogError($"Failed to start LAN game server: {ex.Message}");
+                DebugConsole.LogError($"Failed to start LAN game server: {ex.Message}\n{ex.StackTrace}");
             }
             SelectToolPatch.UpdateColor();
             Game.Instance.Trigger(MP_HASHES.OnMultiplayerGameSessionInitialized);
@@ -105,7 +135,8 @@ namespace ONI_Together.Networking
                 case NetworkTransport.STEAMWORKS:
                     StopSteamworks();
                     break;
-                case NetworkTransport.RIPTIDE:
+                case NetworkTransport.LITENETLIB:
+                case NetworkTransport.CUSTOM:
                     StopRaw();
                     break;
             }
@@ -133,59 +164,137 @@ namespace ONI_Together.Networking
 
         public static void UpdateTransport(NetworkTransport newTransport)
         {
-            if (transport.Equals(newTransport))
+            if (newTransport == NetworkTransport.CUSTOM)
+            {
+                DebugConsole.LogWarning("[NetworkConfig] Use UpdateCustomTransport(id) for custom transports.");
                 return;
-            
+            }
+
+            if ((int)newTransport == 2)
+            {
+                DebugConsole.LogWarning(
+                    "[NetworkConfig] Legacy transport value is no longer supported. Falling back to LiteNetLib.");
+                newTransport = NetworkTransport.LITENETLIB;
+            }
+
+            if (transport.Equals(newTransport) && ActiveExternalProvider == null)
+                return;
+
             transport = newTransport;
+            TransportId = GetTransportId(newTransport);
+            ActiveExternalProvider = null;
             TransportServer = GetTransportServer();
             TransportClient = GetTransportClient();
             TransportPacketSender = GetTransportPacketSender();
             DebugConsole.Log($"Updated network transport to: {newTransport.ToString()}");
         }
 
+        public static bool UpdateCustomTransport(string id)
+        {
+            var provider = TransportRegistry.GetExternalProvider(id);
+            if (provider == null)
+            {
+                DebugConsole.LogError($"[NetworkConfig] Custom transport '{id}' is not registered.");
+                return false;
+            }
+
+            var server = provider.CreateServer();
+            var client = provider.CreateClient();
+            if (server == null || client == null)
+            {
+                DebugConsole.LogError($"[NetworkConfig] Custom transport '{id}' failed to create its endpoints.");
+                return false;
+            }
+
+            transport = NetworkTransport.CUSTOM;
+            TransportId = provider.Id;
+            ActiveExternalProvider = provider;
+            TransportServer = server;
+            TransportClient = client;
+            TransportPacketSender = new ExternalTransportPacketSender(server, client);
+
+            DebugConsole.Log($"Updated network transport to custom: {provider.DisplayName} ({provider.Id})");
+            return true;
+        }
+
+        public static bool PrepareCustomServer(string id, Dictionary<string, string> settings)
+        {
+            if (!UpdateCustomTransport(id))
+                return false;
+
+            if (TransportServer is ExternalTransportServer server)
+                server.Settings = settings ?? new Dictionary<string, string>();
+
+            return true;
+        }
+
+        public static bool StartCustomServer(string id, Dictionary<string, string> settings)
+        {
+            if (!PrepareCustomServer(id, settings))
+                return false;
+
+            StartServer();
+            return true;
+        }
+
+        public static bool ConnectCustom(string id, Dictionary<string, string> settings)
+        {
+            if (!UpdateCustomTransport(id))
+                return false;
+
+            if (TransportClient is ExternalTransportClient client)
+                client.Settings = settings ?? new Dictionary<string, string>();
+
+            GameClient.ConnectToHost();
+            return true;
+        }
+
+        public static void UpdateLanTransport()
+        {
+            var lanTransport = Configuration.Instance.Host.LanSettings.Transport;
+            if ((int)lanTransport == 2)
+            {
+                DebugConsole.LogWarning(
+                    "[NetworkConfig] Legacy LAN transport value is no longer supported. Falling back to LiteNetLib.");
+                lanTransport = LanTransportType.LiteNetLib;
+                Configuration.Instance.Host.LanSettings.Transport = lanTransport;
+            }
+
+            UpdateTransport((NetworkTransport)lanTransport);
+        }
+
+        private static string GetTransportId(NetworkTransport value)
+        {
+            return value switch
+            {
+                NetworkTransport.STEAMWORKS => "steamworks",
+                NetworkTransport.LITENETLIB => "litenetlib",
+                _ => "custom"
+            };
+        }
+
         public static TransportServer GetTransportServer()
         {
             using var _ = Profiler.Scope();
-
-            switch (transport)
-            {
-                case NetworkTransport.STEAMWORKS:
-                    return new SteamServer();
-                case NetworkTransport.RIPTIDE:
-                    return new RiptideServer();
-                default:
-                    return new RiptideServer(); // Use riptide by default now
-            }
+            if (transport == NetworkTransport.CUSTOM)
+                return TransportServer;
+            return TransportRegistry.GetTransport((TransportProtocol)transport).CreateServer();
         }
 
         public static TransportClient GetTransportClient()
         {
             using var _ = Profiler.Scope();
-
-            switch (transport)
-            {
-                case NetworkTransport.STEAMWORKS:
-                    return new SteamClient();
-                case NetworkTransport.RIPTIDE:
-                    return new RiptideClient();
-                default:
-                    return new RiptideClient(); // Use riptide by default now
-            }
+            if (transport == NetworkTransport.CUSTOM)
+                return TransportClient;
+            return TransportRegistry.GetTransport((TransportProtocol)transport).CreateClient();
         }
 
         public static TransportPacketSender GetTransportPacketSender()
         {
             using var _ = Profiler.Scope();
-
-            switch (transport)
-            {
-                case NetworkTransport.STEAMWORKS:
-                    return new SteamworksPacketSender();
-                case NetworkTransport.RIPTIDE:
-                    return new RiptidePacketSender();
-                default:
-                    return new RiptidePacketSender(); // Use riptide by default now
-            }
+            if (transport == NetworkTransport.CUSTOM)
+                return TransportPacketSender;
+            return TransportRegistry.GetTransport((TransportProtocol)transport).CreatePacketSender();
         }
 
         public static ulong GetLocalID()
@@ -196,15 +305,12 @@ namespace ONI_Together.Networking
             {
                 case NetworkTransport.STEAMWORKS:
                     return SteamUser.GetSteamID().m_SteamID;
-                case NetworkTransport.RIPTIDE:
-                    if (MultiplayerSession.IsClient)
-                    {
-                        return RiptideClient.CLIENT_ID;
-                    }
-                    else
-                    {
-                        return RiptideServer.CLIENT_ID;
-                    }
+                case NetworkTransport.LITENETLIB:
+                    return MultiplayerSession.IsClient ? LiteNetLibClient.CLIENT_ID : LiteNetLibServer.CLIENT_ID;
+                case NetworkTransport.CUSTOM:
+                    return MultiplayerSession.IsClient
+                        ? TransportClient?.LocalPlayerId ?? 0UL
+                        : TransportServer?.LocalPlayerId ?? 0UL;
                 default:
                     return Utils.NilUlong();
             }
@@ -221,7 +327,71 @@ namespace ONI_Together.Networking
         {
             using var _ = Profiler.Scope();
 
-            return transport.Equals(NetworkTransport.RIPTIDE);
+            // Custom direct transports get the same chunk/name behaviour as LAN.
+            return IsDirectConfig;
+        }
+
+        public static int GetMaxServerCapacity()
+        {
+            int configuredCapacity = Math.Max(1, Configuration.Instance.Host.MaxLobbySize);
+
+            switch (transport)
+            {
+                case NetworkTransport.STEAMWORKS:
+                    if (SteamLobby.InLobby)
+                    {
+                        // Steam returns 0 for an unlimited lobby and can briefly do so
+                        // before the lobby data has synced. Fall back to our own limit.
+                        int lobbyLimit = SteamMatchmaking.GetLobbyMemberLimit(SteamLobby.CurrentLobby);
+                        if (lobbyLimit > 0)
+                            return lobbyLimit;
+                    }
+                    break;
+                case NetworkTransport.LITENETLIB:
+                case NetworkTransport.CUSTOM:
+                    return configuredCapacity;
+            }
+            return configuredCapacity;
+        }
+
+        private static string _lastPartySizeWarning;
+
+        /// <summary>
+        /// Returns party sizes that are safe to publish to rich presence backends.
+        /// Discord rejects a presence whose maximum party size is smaller than its
+        /// current size, so both backends must use these validated values.
+        /// </summary>
+        public static void GetPartySizes(out int current, out int max)
+        {
+            using var _ = Profiler.Scope();
+
+            List<ulong> clients = GetConnectedClients();
+            ulong localId = MultiplayerSession.LocalUserID;
+            int count = clients.Count;
+
+            // Custom/LAN clients only track the host in ConnectedPlayers, so the
+            // local player has to be counted explicitly. Steam lobby lists
+            // already include the local player.
+            if (MultiplayerSession.IsClient && localId != 0 && !clients.Contains(localId))
+                count++;
+
+            current = Math.Max(1, count);
+            max = GetMaxServerCapacity();
+
+            if (max >= current)
+            {
+                _lastPartySizeWarning = null;
+                return;
+            }
+
+            string warning = $"[NetworkConfig] Party size {current} exceeds {transport} capacity {max}; clamping max to {current}.";
+            if (_lastPartySizeWarning != warning)
+            {
+                _lastPartySizeWarning = warning;
+                DebugConsole.LogWarning(warning);
+            }
+
+            max = current;
         }
 
         public static List<ulong> GetConnectedClients()
@@ -238,17 +408,21 @@ namespace ONI_Together.Networking
                         clients.Add(member.m_SteamID);
                     }
                     break;
-                case NetworkTransport.RIPTIDE:
+                case NetworkTransport.LITENETLIB:
                     if (MultiplayerSession.IsClient)
                     {
-                        RiptideClient client = TransportClient as RiptideClient;
-                        return client.ClientList;
+                        return new List<ulong>(MultiplayerSession.ConnectedPlayers.Keys);
                     }
                     else
                     {
-                        RiptideServer server = TransportServer as RiptideServer;
-                        return server.ClientList;
+                        LiteNetLibServer server = TransportServer as LiteNetLibServer;
+                        return server?.ClientList ?? clients;
                     }
+                case NetworkTransport.CUSTOM:
+                    if (MultiplayerSession.IsClient)
+                        return new List<ulong>(MultiplayerSession.ConnectedPlayers.Keys);
+
+                    return new List<ulong>(TransportServer?.GetConnectedPlayerIds() ?? Array.Empty<ulong>());
             }
             return clients;
         }
