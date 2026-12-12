@@ -130,6 +130,25 @@ namespace ONI_Together.Networking.Ownership
 			OwnedTypeRaw = (byte)OwnershipType.None;
 		}
 
+		/// <summary>
+		/// Moves this object's registry entry after its NetId changed underneath it.
+		/// </summary>
+		/// <remarks>
+		/// The registry is keyed by NetId, so an object that is re-identified after it published (a
+		/// printing pod - see PodImmigrationService.AssignPodNetId) would otherwise stay listed under
+		/// the old id, and permission checks against the new id would find it unowned.
+		/// </remarks>
+		public void RekeyRegistry(int previousNetId)
+		{
+			using var _ = Profiler.Scope();
+
+			if (previousNetId != 0)
+				OwnershipRegistry.Instance.Remove(previousNetId);
+
+			if (HasOwner)
+				PublishToRegistry("rekey");
+		}
+
 		public override void OnCleanUp()
 		{
 			using var _ = Profiler.Scope();
