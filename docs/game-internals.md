@@ -593,3 +593,103 @@ dist 브랜치도 구버전이라 2번째 PC 역시 같은 구버전을 설치�
 
 인쇄와 동일한 경로(`MinionStartingStats.Deliver`)로 팟을 스코프에 넣고 배달하면
 소유권 상속과 클라이언트 전파가 **기존 기능만으로** 해결된다. 새로 만든 것이 없다.
+
+---
+
+## 13. 팟별 인쇄 타이머 (G4) + 전멸 복구 — `wt/immigration` 구현 (빌드 통과, 2인 실측 대기)
+
+§2 의 결론("`Immigration` 의 `[Serialize]` 3개를 팟 컴포넌트로 옮긴다")을 구현했다.
+아래 출처는 모두 `C:\dev\project\oni-decomp\Assembly-CSharp` 기준이다.
+
+### 13.1 `Immigration` 싱글톤을 읽는 곳 (전수 확인)
+
+| 파일 · 메서드 | 읽는 것 | 어느 팟의 일인가 |
+|---|---|---|
+| `Immigration.Sim200ms` | `timeBeforeSpawn`, `bImmigrantAvailable` 갱신 | 전 팟 (`IsHalted` 가 "아무 팟이나 가동 중" 판정) |
+| `Immigration.EndImmigration` | `spawnIdx++`, 다음 간격으로 리셋 | 호출한 팟 |
+| `Telepad.Update` | `ImmigrantsAvailable` → `openPortal`/`closePortal`, 상태 아이템 `NewDuplicantsAvailable`/`Wattson` | `this` 팟 |
+| `Telepad.StatesInstance.UpdateMeter` | `GetTimeRemaining()/GetTotalWaitTime()` → 팟 미터 | `master` 팟 |
+| `Telepad.RejectAll`, `Telepad.OnAcceptDelivery` | `EndImmigration()` | `this` 팟 |
+| `Telepad.GetTimeRemaining` | `Immigration.Instance.GetTimeRemaining()` | `this` 팟 (호출자가 스코프) |
+| `TelepadSideScreen.Update` (private) | `ImmigrantsAvailable` → `SetContentState`, `TimeRemainingString` | `targetTelepad` |
+| `ImmigrantScreen.OnShow` | `ImmigrantsAvailable` (오디오 스냅샷만) | 열린 화면의 팟 = 내 팟 |
+| `ImmigrantScreen.DebugShuffleOptions` | `timeBeforeSpawn = 0` 직접 대입 | 디버그 전용 |
+| `HijackedHeadquarters` 138/345/353행 (11월 빌드) (Printerceptor DLC) | `EndImmigration`, `ImmigrantsAvailable` | 팟 지정 없음 |
+
+`ImmigrantsAvailable`(=> 필드)과 `GetTimeRemaining()`(필드 반환)은 IL 20바이트 이하라
+Mono 가 인라인할 수 있어 Harmony 대상으로 부적합하다. 그래서 **읽는 쪽(호출자)을 스코프로 감쌌다.**
+
+### 13.2 구조 — 싱글톤을 "지금 다루는 팟의 창"으로
+
+바닐라 코드는 모두 팟을 지정하지 않고 싱글톤에 묻는다. 그 코드를 다시 쓰는 대신:
+
+1. 소유된 팟마다 `PodImmigrationState`(KMonoBehaviour, `[Serialize]` `Initialized` / `TimeBeforeSpawn` /
+   `ImmigrantAvailable` / `SpawnIdx` / `HadDuplicants`)를 둔다. `HeadquartersConfig` 와
+   `ExobaseHeadquartersConfig` 의 `DoPostConfigureComplete` 포스트픽스로 **프리팹에** 붙인다
+   (§9 와 `HeadquartersOwnershipPrefabPatch` 에서 확인한 이유: 런타임에 붙인 컴포넌트에는 저장값이 로드되지 않는다).
+2. 특정 팟에 대한 코드는 프리픽스에서 `PodImmigrationService.Enter(pod)` — 팟 값을 싱글톤
+   (`timeBeforeSpawn`, `bImmigrantAvailable`, `spawnIdx`; publicizer 로 접근)에 넣고 — 파이널라이저에서
+   `Exit()` — 싱글톤 값을 팟에 되쓰고 이전 상태 복원. 중첩 가능(스택).
+   포스트픽스는 파이널라이저보다 먼저 돌므로 스코프 안에서 실행된다.
+3. 스코프 밖에서는 싱글톤이 **로컬 플레이어 자신의 팟**을 보여준다. 팟을 지정하지 않는 UI·코드는
+   "내 팟"을 보게 된다.
+4. `Immigration.Sim200ms` 는 분리 모드에서 프리픽스가 대체(return false): 팟마다 자기
+   `Operational` 기준으로 독립 진행. 규칙은 `PodImmigrationTimer`(순수 로직, 단위 테스트)가 바닐라를
+   그대로 옮긴 것 — `Sim200ms` 의 감소·0 클램프·준비 플래그, `EndImmigration` 의 `spawnIdx++` 와
+   마지막 간격 반복, `GetTotalWaitTime` 의 `Math.Min(spawnIdx, len-1)`.
+
+**분리 모드 = 세션 중 + 소유자가 있는 팟이 1개 이상.** 싱글플레이, 소유자 없는 팟(구버전 세이브)은
+어떤 패치도 개입하지 않아 바닐라와 동일하다.
+
+초기화: 분리 모드가 처음 켜질 때 호스트 소유 팟 하나가 기존 콜로니 타이머·`spawnIdx` 를 그대로
+물려받고(기존 진행 보존), 나머지 팟은 새 콜로니처럼 `spawnInterval[0]` 부터 시작한다.
+세션 중 새로 스탬프된 팟도 처음부터 시작한다.
+
+### 13.3 호스트 권위와 동기화
+
+- 준비 완료 판정은 **호스트만** 한다. 클라이언트도 카운트다운은 하지만(미터가 부드럽게 움직이도록)
+  `Available` 은 바꾸지 않는다.
+- 새 패킷 `PodImmigrationSyncPacket {PodNetId, TimeBeforeSpawn, Available, SpawnIdx}` —
+  준비 완료 / 인쇄 종료(`spawnIdx` 변화) / 초기화 시 즉시, 그 외에는 5초 하트비트.
+- 세이브에 직렬화되므로 접속·하드 싱크 때 클라이언트는 호스트 값에서 시작한다.
+- 업스트림 `PrintingPodSyncer` 의 `[SyncVar] _timeBeforeSpawn`(싱글톤 1개 값을 모든 팟에 복사)은
+  분리 모드에서 멈춘다.
+
+### 13.4 인쇄 권한 — 소유자만
+
+| 위치 | 동작 |
+|---|---|
+| `ImmigrantScreen.InitializeImmigrantScreen` 프리픽스 | 내 팟이 아니면 화면을 열지 않음 (클라이언트 편의) |
+| `TelepadSideScreen.Update` 포스트픽스 | 남의 팟이면 `SetContentState(true)` — 버튼 대신 남은 시간 라벨 |
+| `PrintingPodSyncer.CmdMakeSelection` / `CmdRejectAll` 프리픽스 (호스트) | `PermissionService.CanPrint(발신자, 팟 NetId)` 실패 시 거부 + `OwnershipLog.Denied("print"/"reject-print")` |
+| 같은 두 명령 | 업스트림 `FindTelepad(worldIndex)`(그 월드의 첫 팟) 대신 명령을 받은 팟 `_telepad` 사용 |
+| `CmdBroadcastOptions` / `CmdRefreshOptions` / `RpcOptionsReceived` / `RpcOptionsRefreshed` | 분리 모드에서 무시 — "먼저 연 사람의 카드를 모두가 공유"는 팟별 인쇄와 맞지 않는다 |
+| `ImmigrantScreenPatch.ClearOptionsLock`, `RpcCloseScreen` 의 화면 닫기 | 스코프의 팟이 내 화면의 팟일 때만 — 상대의 인쇄가 내 카드를 지우거나 내 화면을 닫지 않도록 |
+
+배달 위치와 소유 상속은 기존 경로 그대로다: `Telepad.OnAcceptDelivery` 가 `Grid.PosToCell(this)` 에
+배달하고, `DuplicantOwnershipPatch` 의 `PrintingPodContext` 스코프가 팟 소유자를 복제체에 넘긴다.
+
+### 13.5 전멸 복구 (Phase 10 일부)
+
+호스트가 `Sim200ms` 마다 `Components.LiveMinionIdentities` 를 `OwnershipComponent.Owner` 별로 센다.
+팟 소유자의 생존 복제체가 0 이면 그 팟을 즉시 준비 완료로 만든다 —
+`OwnershipLog.Event("wipe-recovery", 팟 NetId, 소유자, PrintingPod, 월드, "ready")`.
+
+- **무장 조건 `HadDuplicants`**: 소유자가 한 번이라도 생존 복제체를 가졌어야 발동. 시작 복제체가
+  아직 배정되기 전인 새 플레이어가 공짜 인쇄를 받지 않게 한다.
+- **1회성**: 발동하면 해제되고, 생존 복제체가 다시 생기면 재무장. 0명 상태에서 보급품만 골라
+  대기 없이 계속 받는 악용을 막는다. 보급품을 고르거나 거절하면 그 다음은 일반 타이머를 따른다.
+
+### 13.6 발견한 업스트림 결함 — 같은 소행성의 팟 2개가 NetId 충돌
+
+`PrintingPodSyncer.OnSpawn` 이 팟 NetId 를 `("Telepad_" + worldId).GetHashCode()` 로 덮어쓴다(소행성당 1개).
+G5 로 두 플레이어의 팟이 한 소행성에 있으면 **두 팟이 같은 NetId** 가 되어 OxySync 명령이 엉뚱한 팟으로
+가고 소유권 레지스트리에는 한 팟만 남는다. 세션 중에는 다른 건물과 같은 좌표 파생 id
+(`NetIdHelper.GetDeterministicBuildingId`)를 쓰도록 바꿨다 — 호스트·클라이언트가 같은 값을 계산한다.
+id 가 바뀌면 `OwnershipComponent.RekeyRegistry` 로 레지스트리 항목을 옮긴다. 싱글플레이는 기존 id 유지.
+
+### 13.7 알려진 한계
+
+- Printerceptor(`HijackedHeadquarters`)와 디버그 도구는 팟을 지정하지 않으므로 **로컬 플레이어(호스트에서는 호스트)의 팟**에 작용한다.
+- 세션 중 플레이어가 직접 지은 미니 팟(`ExobaseHeadquarters`)은 `TelepadOwnershipPatch` 가 호스트 소유로 등록한다(기존 동작) → 호스트의 두 번째 팟으로 동작.
+- 플레이어가 팟을 2개 이상 가지면 "내 팟" 화면 기준은 첫 번째 팟이다.

@@ -187,6 +187,7 @@ namespace ONI_Together.Networking
 			PacketSenderDiagnostics.Clear();
 			Patches.GamePatches.BuildStampPatch.Reset();
 			Patches.GamePatches.PlayerStartingAreaPatch.Reset();
+			PodTimers.PodImmigrationService.Reset();
 
 			PlayAnimPacket.ClearState();
 		}

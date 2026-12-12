@@ -4,6 +4,7 @@ using ONI_Together.DebugTools;
 using ONI_Together.Networking;
 using ONI_Together.Networking.OxySync.Components;
 using ONI_Together.Networking.Packets.Social;
+using ONI_Together.Networking.PodTimers;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
@@ -35,6 +36,9 @@ namespace ONI_Together.Patches.GamePatches
 		public static void ClearOptionsLock()
 		{
 			using var _ = Profiler.Scope();
+
+			// Split colony: another player's print ending must not wipe the cards of our own pod.
+			if (!PodImmigrationService.ScopeConcernsLocalScreen()) return;
 
 			OptionsLocked = false;
 			ContainersCreatedByPatch = false;
@@ -158,6 +162,8 @@ namespace ONI_Together.Patches.GamePatches
 			using var _ = Profiler.Scope();
 
 			if (!MultiplayerSession.InActiveSession) return;
+			// Split colony: each pod's cards are its owner's alone, nothing to share.
+			if (PodImmigrationService.IsSplitMode) return;
 			if (Immigration.Instance == null || !Immigration.Instance.ImmigrantsAvailable) return;
 
 			var screen = ImmigrantScreen.instance;
@@ -278,6 +284,8 @@ namespace ONI_Together.Patches.GamePatches
 			using var _ = Profiler.Scope();
 
 			if (!MultiplayerSession.InActiveSession) return;
+			// Split colony: only the owner sees this pod's cards, so there is no shared set to agree on.
+			if (PodImmigrationService.IsSplitMode) return;
 
 			DebugConsole.Log("[ImmigrantScreen] Initialize postfix triggered");
 

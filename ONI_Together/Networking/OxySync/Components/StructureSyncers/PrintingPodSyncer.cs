@@ -4,6 +4,7 @@ using System.IO;
 using KSerialization;
 using ONI_Together.DebugTools;
 using ONI_Together.Networking.Packets.Social;
+using ONI_Together.Networking.PodTimers;
 using ONI_Together.Patches.GamePatches;
 using Shared.OxySync;
 using Shared.OxySync.Attributes;
@@ -27,7 +28,9 @@ namespace ONI_Together.Networking.OxySync.Components
             // Resolve the identity before NetworkBehaviour registers itself, otherwise the
             // OxySync lookup is indexed under the telepad's previous NetId.
             _telepad = GetComponent<Telepad>();
-            NetId = (nameof(Telepad) + "_" + gameObject.GetMyWorldId()).GetHashCode();
+            // Split colony: one id per pod rather than per asteroid, since two players' pods can
+            // share an asteroid (see PodImmigrationService.ResolvePodNetId).
+            PodImmigrationService.AssignPodNetId(gameObject);
 
             base.OnSpawn();
 
@@ -83,6 +86,8 @@ namespace ONI_Together.Networking.OxySync.Components
         {
             if (!isServer || !inSession) return;
             if (Immigration.Instance == null) return;
+            // Per-pod timers are synced by PodImmigrationSyncPacket; the singleton is only a view.
+            if (PodImmigrationService.IsSplitMode) return;
 
             float current = Immigration.Instance.GetTimeRemaining();
             if (Math.Abs(current - _timeBeforeSpawn) > 0.001f)
@@ -91,7 +96,7 @@ namespace ONI_Together.Networking.OxySync.Components
 
         private void OnTimeBeforeSpawnChanged(float oldValue, float newValue)
         {
-            if (Immigration.Instance != null)
+            if (Immigration.Instance != null && !PodImmigrationService.IsSplitMode)
                 Immigration.Instance.timeBeforeSpawn = newValue;
         }
 
@@ -212,7 +217,7 @@ namespace ONI_Together.Networking.OxySync.Components
             var opt = DeserializeSelectionBlob(selectionBlob);
             if (opt.EntryType < 0) return;
 
-            Telepad telepad = FindTelepad(worldIndex);
+            Telepad telepad = _telepad != null ? _telepad : FindTelepad(worldIndex);
             if (telepad == null) return;
 
             var deliverable = opt.ToGameDeliverable();
@@ -230,7 +235,7 @@ namespace ONI_Together.Networking.OxySync.Components
         {
             if (Immigration.Instance == null || !Immigration.Instance.ImmigrantsAvailable) return;
 
-            Telepad telepad = FindTelepad(worldIndex);
+            Telepad telepad = _telepad != null ? _telepad : FindTelepad(worldIndex);
             if (telepad == null) return;
 
             telepad.RejectAll();
@@ -249,7 +254,8 @@ namespace ONI_Together.Networking.OxySync.Components
             ImmigrantScreenPatch.ClearOptionsLock();
 
             if (ImmigrantScreen.instance != null
-                && ImmigrantScreen.instance.gameObject.activeInHierarchy)
+                && ImmigrantScreen.instance.gameObject.activeInHierarchy
+                && PodImmigrationService.ScopeConcernsLocalScreen())
                 ImmigrantScreen.instance.Deactivate();
 
             if (Immigration.Instance != null && Immigration.Instance.ImmigrantsAvailable)
@@ -267,7 +273,8 @@ namespace ONI_Together.Networking.OxySync.Components
         private static void CloseHostScreen()
         {
             var screen = ImmigrantScreen.instance;
-            if (screen != null && screen.gameObject.activeInHierarchy)
+            if (screen != null && screen.gameObject.activeInHierarchy
+                && PodImmigrationService.ScopeConcernsLocalScreen())
                 screen.Deactivate();
         }
 
