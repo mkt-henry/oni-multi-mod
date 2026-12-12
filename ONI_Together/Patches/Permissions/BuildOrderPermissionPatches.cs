@@ -27,6 +27,12 @@ namespace ONI_Together.Patches.Permissions
 		/// <summary>The packet just refused, so the relay that follows can drop it.</summary>
 		private static IPacket _vetoed;
 
+		/// <summary>
+		/// Marks a packet the host just refused so the HostBroadcastPacket relay that follows drops it.
+		/// Shared with the other host-side gates (e.g. the cancel drag gate).
+		/// </summary>
+		public static void VetoRelay(IPacket packet) => _vetoed = packet;
+
 		private static bool Allow(IPacket packet, string command, string buildingDefId)
 		{
 			using var _ = Profiler.Scope();

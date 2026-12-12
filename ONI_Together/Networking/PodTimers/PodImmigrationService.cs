@@ -345,17 +345,18 @@ namespace ONI_Together.Networking.PodTimers
 		/// <remarks>
 		/// Upstream gave the pod <c>("Telepad_" + worldId).GetHashCode()</c>, one id per asteroid. With a
 		/// pod per player two pods share an asteroid, so they collided: the OxySync commands of one pod
-		/// were delivered to the other, and the ownership registry held only one of them. In a session
-		/// each pod now takes the deterministic building id NetworkIdentity uses for every other
-		/// building (cell, prefab and layer), which host and client compute identically. Outside a
-		/// session the upstream id is kept unchanged.
+		/// were delivered to the other, and the ownership registry held only one of them. Each pod now
+		/// takes the deterministic building id NetworkIdentity uses for every other building (cell,
+		/// prefab and layer), which host and client compute identically.
+		///
+		/// This must not depend on whether a session is active: the host spawns its world before it
+		/// starts hosting, while a client may load with the session already up, so a session-dependent
+		/// choice gave the two machines different ids for the same pod. The NetId has no meaning
+		/// outside a session, so single player is unaffected.
 		/// </remarks>
 		public static int ResolvePodNetId(GameObject pod)
 		{
 			int legacy = (nameof(Telepad) + "_" + pod.GetMyWorldId()).GetHashCode();
-			if (!MultiplayerSession.InActiveSession)
-				return legacy;
-
 			int deterministic = NetIdHelper.GetDeterministicBuildingId(pod);
 			return deterministic != 0 ? deterministic : legacy;
 		}

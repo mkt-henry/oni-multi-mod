@@ -684,9 +684,12 @@ Mono 가 인라인할 수 있어 Harmony 대상으로 부적합하다. 그래서
 
 `PrintingPodSyncer.OnSpawn` 이 팟 NetId 를 `("Telepad_" + worldId).GetHashCode()` 로 덮어쓴다(소행성당 1개).
 G5 로 두 플레이어의 팟이 한 소행성에 있으면 **두 팟이 같은 NetId** 가 되어 OxySync 명령이 엉뚱한 팟으로
-가고 소유권 레지스트리에는 한 팟만 남는다. 세션 중에는 다른 건물과 같은 좌표 파생 id
+가고 소유권 레지스트리에는 한 팟만 남는다. 항상 다른 건물과 같은 좌표 파생 id
 (`NetIdHelper.GetDeterministicBuildingId`)를 쓰도록 바꿨다 — 호스트·클라이언트가 같은 값을 계산한다.
-id 가 바뀌면 `OwnershipComponent.RekeyRegistry` 로 레지스트리 항목을 옮긴다. 싱글플레이는 기존 id 유지.
+id 가 바뀌면 `OwnershipComponent.RekeyRegistry` 로 레지스트리 항목을 옮긴다.
+(처음엔 "세션 중에만" 바꿨으나 통합 검토에서 결함 확인: 호스트는 월드를 띄운 **뒤** 호스팅을 시작하므로
+호스트 팟은 옛 id, 세션 중 로드하는 클라이언트는 새 id 가 되어 서로 어긋났다. 세션 여부와 무관하게 고정.
+NetId 는 세션 밖에선 쓰이지 않으므로 싱글플레이 동작은 그대로다.)
 
 ### 13.7 알려진 한계
 
@@ -1004,5 +1007,8 @@ prefix/finalizer 로 감싸 `OrderAttribution` 깊이 카운터를 올린다. �
 - 즉시 건설/샌드박스로 생긴 건물은 `FinishConstruction` 을 거치지 않아 무소유.
 - `FetchAreaChore` 가 근처 운반을 묶어 가져갈 때 묶인 운반 각각은 다시 판정되지 않는다.
 - 침대 등 자동 배정(`Assignable` 자동 배정)은 게이트 밖.
-- 드래그 취소 도구(`CancelPacket`)는 게이트 밖. 남의 굴착 표시를 지울 수 있다.
+- 드래그 취소 도구(`CancelPacket`)는 통합 후 게이트 추가(`BuildingConfigPermissionPatches.CancelDragGate`):
+  칸 안에 다른 플레이어가 지시한 일감 표시가 있으면 호스트가 그 칸 취소 전체를 거부하고 다른 클라이언트로의
+  중계도 막는다(`[Ownership] action=denied command=cancel-<종류>`). 보낸 클라이언트 화면에서는 이미 지워진
+  상태로 남다가 다음 전체 동기화 때 바로잡힌다(우클릭 취소와 같은 한계).
 - 거부된 설정/우선순위는 보낸 클라이언트 화면에서만 바뀐 것처럼 보인다(되돌림 패킷 없음, Phase 9 UI).

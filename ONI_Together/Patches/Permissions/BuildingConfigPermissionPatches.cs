@@ -3,6 +3,7 @@ using ONI_Together.Networking;
 using ONI_Together.Networking.Components;
 using ONI_Together.Networking.Ownership;
 using ONI_Together.Networking.Packets.Tools;
+using ONI_Together.Networking.Packets.Tools.Cancel;
 using ONI_Together.Networking.Packets.Tools.CopySettingsTool;
 using ONI_Together.Networking.Packets.World;
 using ONI_Together.Networking.Packets.World.Buildings;
@@ -167,6 +168,61 @@ namespace ONI_Together.Patches.Permissions
 
 				OwnershipLog.Denied("cancel-construct", actor, __instance.NetId, orderer);
 				return false;
+			}
+		}
+
+		/// <summary>
+		/// The cancel drag tool: a remote player may only cancel orders they placed themselves.
+		/// </summary>
+		/// <remarks>
+		/// A client's cancel drag arrives as a CancelPacket (one per cell, wrapped in a
+		/// HostBroadcastPacket). The host replays <c>CancelTool.OnDragTool</c>, which fires the Cancel
+		/// event on every object in the cell (decomp CancelTool.OnDragTool). That reaches
+		/// Constructable.OnCancel, Diggable, Clearable and the other order markers without passing
+		/// <see cref="CancelConstructGate"/>. If the cell holds an order recorded for another player,
+		/// the whole cell is refused on the host and its relay to the other clients is vetoed, so the
+		/// host and the other clients stay in step. Deconstruction marks are never recorded, so
+		/// cancelling them stays open like deconstruction itself. The sender's own client has already
+		/// cancelled locally and is corrected by the next full sync (same as the right-click path).
+		/// </remarks>
+		[HarmonyPatch(typeof(DragToolPacket), nameof(DragToolPacket.OnDispatched))]
+		public static class CancelDragGate
+		{
+			public static bool Prefix(DragToolPacket __instance, DragToolPacket.DragToolMode ___ToolMode)
+			{
+				using var _ = Profiler.Scope();
+
+				if (!(__instance is CancelPacket) || ___ToolMode != DragToolPacket.DragToolMode.OnDragTool)
+					return true;
+
+				if (!MultiplayerSession.IsHostInSession || ErrandOrderStore.Book.Count == 0)
+					return true;
+
+				var actor = PlayerId.CurrentSender;
+				if (!actor.IsValid || actor == PlayerId.Host)
+					return true;
+
+				int cell = __instance.cell;
+				if (!Grid.IsValidCell(cell))
+					return true;
+
+				for (int i = 0; i < 45; i++)
+				{
+					GameObject go = Grid.Objects[cell, i];
+					if (go == null)
+						continue;
+
+					int instanceId = ErrandOrderStore.InstanceIdOf(go);
+					if (!ErrandOrderStore.Book.TryGet(instanceId, out var entry) || ErrandRules.Agrees(actor, entry.Orderer))
+						continue;
+
+					int netId = go.TryGetComponent<NetworkIdentity>(out var identity) ? identity.NetId : 0;
+					OwnershipLog.Denied("cancel-" + entry.Kind.ToString().ToLowerInvariant(), actor, netId, entry.Orderer);
+					BuildOrderPermissionPatches.VetoRelay(__instance);
+					return false;
+				}
+
+				return true;
 			}
 		}
 	}
