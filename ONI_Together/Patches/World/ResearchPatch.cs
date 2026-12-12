@@ -14,6 +14,8 @@ namespace ONI_Together.Patches.World
 			using var _ = Profiler.Scope();
 
 			if (!MultiplayerSession.IsHost) return;
+			// Split session: research is per player and travels as PlayerResearchStatePacket instead.
+			if (ONI_Together.Networking.SplitResearch.PlayerResearchService.SplitActive) return;
 
 			// Don't send packets if we're applying state from a received packet (prevents loop)
 			if (ResearchStatePacket.IsApplying) return;

@@ -593,3 +593,89 @@ dist 브랜치도 구버전이라 2번째 PC 역시 같은 구버전을 설치�
 
 인쇄와 동일한 경로(`MinionStartingStats.Deliver`)로 팟을 스코프에 넣고 배달하면
 소유권 상속과 클라이언트 전파가 **기존 기능만으로** 해결된다. 새로 만든 것이 없다.
+
+---
+
+## 13. 연구 분리 — 바닐라 연구 구조와 플레이어별 분리 (Phase 7)
+
+디컴파일 기준: 11월 빌드(`C:\dev\project\oni-decomp\Assembly-CSharp`).
+
+### 바닐라 연구는 세이브당 하나다
+
+| 파일 | 확인한 사실 |
+|---|---|
+| `Research.cs` | 싱글톤 `Research.Instance`. 상태는 `techs`(`List<TechInstance>`), `queuedTech`, `activeResearch` 세 가지. 저장은 `[Serialize] SaveData saveData`(`TechInstance.SaveData[]` + 대상 테크 id) |
+| `Research.SetActiveResearch(tech, clearQueue)` | 큐를 비우고 `AddTechToQueue`로 선행 테크를 재귀로 넣은 뒤 티어 순 정렬. 큐의 첫 항목이 진행 중(active), 마지막이 플레이어가 누른 목표(target) |
+| `Research.AddResearchPoints(type, pts)` | `activeResearch`가 없으면 **포인트를 버린다**(경고 로그만). 있으면 그 테크의 `progressInventory`에 더하고 `CheckBuyResearch` |
+| `Research.CheckBuyResearch` | 비용을 감당하면 비용을 빼고 `TechInstance.Purchased()`, `Game.Trigger(-107300940 ResearchComplete)`, `GetNextTech()` |
+| `Research.CancelResearch` | `SetActiveResearch(null)`로 시작하므로 큐에 있는 테크 하나를 취소해도 **큐 전체**가 비워진다. 쌓인 포인트는 남는다 |
+| `Research.UseGlobalPointInventory` | 바닐라 어디서도 켜지 않는다. 켜져 있으면 분리하지 않고 바닐라로 둔다 |
+| `TechInstance.cs` | `complete` 플래그, `progressInventory`, `UnlockedPOITechIds`. `IsComplete()`가 완료 판정 |
+| `Tech.cs` | `Tech.IsComplete()`는 `Research.Instance.Get(this).IsComplete()`. 언락 판정은 결국 전부 이 한 곳을 거친다 |
+| `TechItem.cs`, `Database/TechItems.cs` | `TechItems.IsTechItemComplete(id)` → `TechItem.IsComplete()` → 부모 테크 완료 또는 POI 언락(`UnlockedPOITechIds`) |
+| `Database/Techs.cs` | 테크 정의(`tier`, `requiredTech`, `costsByResearchTypeID`) |
+
+### 포인트가 들어오는 경로
+
+| 파일 | 경로 |
+|---|---|
+| `ResearchCenter.cs` | `OnWorkTick` → `ConvertMassToResearchPoints` → `Research.Instance.AddResearchPoints`. `UpdateWorkingState`는 `GetActiveResearch()` 유무로 "연구 대상 없음" 상태와 `ResearchSelectedFlag`를 정하고, `GetPercentComplete`도 같은 전역 연구를 읽는다 |
+| `NuclearResearchCenterWorkable.cs` (DLC) | `OnWorkTick`에서 바로 `AddResearchPoints`. 진행 중 테크가 자기 연구 종류를 요구하지 않으면 작업을 멈춘다 |
+| `ResearchPointObject.cs` | 스폰 즉시 `Research.Instance.AddResearchPoints(TypeID, 1f)`. 스테이션도 소유자도 없다 |
+
+`AddResearchPoints`에는 "누가"라는 정보가 없다. 그래서 스테이션 작업을 감싸는 프리픽스/파이널라이저가
+`ResearchCreditContext`에 스테이션 GameObject를 잠깐 기록하고, `AddResearchPoints` 프리픽스가
+그 스테이션의 NetId로 `IOwnershipRegistry.TryGetOwner`를 불러 소유자를 찾는다.
+
+### UI가 읽는 곳
+
+| 파일 | 사실 |
+|---|---|
+| `PlanScreen.cs` | `GetBuildableState` → `IsDefResearched` → `_researchedDefs` 캐시 → `TechItems.IsTechItemComplete`. 캐시는 바닐라에서 `ResearchComplete` 이벤트 때 비워진다. 연구를 통째로 갈아끼우면 직접 비워야 한다 |
+| `ResearchScreen.cs` | `entryMap`(테크→`ResearchEntry`), `currentResearch`, `UpdateProgressBars`. 큐 표시는 `QueueStateChanged` |
+| `ResearchEntry.cs` | `OnResearchClicked` → 클라이언트에서는 upstream `ResearchRequestPacket`으로 넘어간다. `OnResearchCanceled`는 바닐라 `CancelResearch`를 바로 부른다(패킷 없음) |
+| `SaveGame.cs`, `SaveLoadRoot.cs` | `SaveGame` 오브젝트에 붙은 KMonoBehaviour는 전부 직렬화된다. 그래서 `SaveGame.OnPrefabInit` 포스트픽스로 `PlayerResearchStore`를 붙이면 별도 저장 경로 없이 세이브에 실린다 |
+
+### 결론: 분리 모델
+
+`Research` 싱글톤을 여러 개로 만드는 대신 **"바닐라에는 이 기기를 쓰는 사람의 연구를 싣는다"**로 정했다.
+`Tech.IsComplete()`를 부르는 곳이 수십 군데라 그걸 전부 플레이어 인자로 바꾸는 것은 불가능하지만,
+각 기기에서 그 기기 주인의 연구가 `Research.Instance`에 있으면 화면·건설 메뉴·툴팁이 바닐라 그대로 맞다.
+
+- **호스트**: `Research.Instance` = 호스트 연구. 다른 사람 연구는 `PlayerResearchBook`에서 같은 규칙
+  (`PlayerResearchState`, 위 표의 바닐라 메서드를 하나씩 옮긴 것)으로 굴린다.
+- **클라이언트**: `Research.Instance` = 자기 연구. 직접 계산하지 않는다(`AddResearchPoints`,
+  `CheckBuyResearch` 차단). 호스트가 보낸 `PlayerResearchStatePacket`을 받아 `techs`/`queuedTech`/
+  `activeResearch`에 그대로 써 넣고, 새로 완료된 테크에 대해 `ResearchComplete`를 발생시킨다.
+- **저장**: `PlayerResearchStore.VanillaOwner`가 바닐라 칸에 누구 연구가 있는지 기록한다.
+  호스트가 아닌 사람이 기록돼 있으면(클라이언트가 저장한 세이브) 호스트가 세션 시작 때 맞바꾼다.
+  0이면 싱글 플레이 이력이라 호스트 것으로 간주한다.
+- **R2**: 호스트가 `BuildPacket`/`UtilityBuildPacket`을 처리하기 전에 발신자 연구로 검사하고,
+  거부한 패킷은 `SendToAllExcluding` 중계에서도 뺀다. 로그: `[Ownership] action=denied command=build ... reason=not-researched`.
+- upstream `ResearchPatch`(진행도 전역 동기화), `ResearchCompletePatch`(완료 전역 방송),
+  `WorldStateSyncer.SyncResearchProgress`는 분할 세션에서 꺼진다. 연구가 호스트 하나라는 전제의 코드이기 때문이다.
+
+### 분리하지 못한 것
+
+| 항목 | 이유 / 현재 동작 |
+|---|---|
+| POI 언락(`UnlockedPOITechIds`) | 월드 물건을 주워 생기는 언락이라 월드 공용으로 둔다. 원격 플레이어 R2 검사도 바닐라 POI 목록을 본다 |
+| `ResearchPointObject` 등 스테이션 없는 포인트 | 귀속할 소유자가 없어 호스트에게 간다 |
+| 원자력 연구소(DLC) 작업 중지 판정 | 포인트는 소유자에게 가지만, `OnWorkTick`의 "진행 중 테크가 이 종류를 요구하는가" 판정은 호스트 연구를 본다 |
+| 스테이션 사이드 스크린·설명문 | 각 기기의 바닐라 연구(그 기기 주인)를 보여준다 |
+| 다른 사람의 스테이션 (클라이언트 화면) | 클라이언트는 남의 연구를 모르므로 "연구 대상 없음" 상태를 지우고 중립으로 표시한다 |
+| 알림 | upstream `NotificationScreenPatch`가 호스트 알림(연구 관련 포함)을 클라이언트에 그대로 전달한다 |
+| `ComplexRecipe.requiredTech` | 판정하는 기기의 `Tech.IsComplete()`, 즉 호스트에서는 호스트 연구 기준 |
+| 거부된 건설 주문 | 클라이언트에는 자기가 놓은 청사진이 남는다(호스트·타 클라이언트에는 없음) |
+| `UseGlobalPointInventory` | 바닐라가 쓰지 않으므로 지원하지 않고 바닐라로 둔다 |
+| 세이브를 싱글로 여는 경우 | `VanillaOwner`의 연구가 보인다. 다른 사람이 자기 연구를 보려면 멀티로 접속해야 한다 |
+
+### 실증 시 확인할 로그
+
+```
+[Research] action=claim player=<host>
+[Research] action=select player=<client> tech=<id> active=<id> queued=<n>
+[Research] action=complete player=<client> tech=<id> source=station
+[Research] action=apply player=<client> active=<id> target=<id> completed=<n> new=<n> announce=<bool>
+[Ownership] action=denied command=build def=<id> actor=<client> reason=not-researched
+```

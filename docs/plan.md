@@ -316,6 +316,22 @@ public interface IPermissionService
 
 MVP 최대 난제이며, 별도 Phase로 분리한다.
 
+**구현 결과 (Phase 7, `wt/research`).** 싱글톤을 여러 개로 만들지 않았다. 바닐라 `Research`는
+그대로 두고, 각 기기의 `Research.Instance`에는 **그 기기를 쓰는 플레이어 자신의 연구**를 싣는다.
+호스트는 나머지 플레이어의 연구를 따로 보관한다(`PlayerResearchBook`).
+세부 구조와 근거는 `game-internals.md` §13에 적었다.
+
+| 요구 | 구현 |
+|---|---|
+| 플레이어별 상태 | `PlayerResearchState`(완료 테크·큐·테크별 포인트). 세이브 컴포넌트 `PlayerResearchStore`가 `PlayerId` 기준으로 저장 |
+| 바닐라에 누구 연구가 실렸나 | `PlayerResearchStore.VanillaOwner`. 0이면 싱글 플레이 이력이므로 호스트가 넘겨받는다 |
+| R1 포인트 귀속 | 스테이션 작업 동안 `ResearchCreditContext`에 스테이션을 기록하고, `Research.AddResearchPoints` 프리픽스가 `TryGetOwner(NetId)`로 소유자를 찾아 그 사람 장부에 넣는다. 무소유 스테이션은 호스트 |
+| 연구 대상 선택 | 클라이언트의 `ResearchRequestPacket`(upstream)을 호스트가 발신자 기준으로 처리. 취소는 새 `PlayerResearchRequestPacket` |
+| 클라이언트 반영 | 호스트가 `PlayerResearchStatePacket`으로 각자에게 자기 연구만 보낸다(변경 시 + 10초 간격 하트비트) |
+| R2 주문 검사 | `PermissionService.CanOrderBuild` → `GameBuildUnlockSource`. 호스트가 `BuildPacket`/`UtilityBuildPacket` 도착 시 검사하고, 거부한 패킷은 다른 클라이언트로 중계하지 않는다 |
+| 건설 메뉴 | 각 기기의 `Research.Instance`가 그 사람 연구이므로 바닐라 `PlanScreen`이 그대로 맞게 나온다. 갱신 시 `_researchedDefs` 캐시만 비운다 |
+| 싱글 플레이 | 모든 패치가 `MultiplayerSession.InActiveSession`이 아닐 때 바닐라로 통과 |
+
 ---
 
 ## 6. 개발 단계 (개정)
@@ -331,7 +347,7 @@ MVP 최대 난제이며, 별도 Phase로 분리한다.
 | **4** | 복제체 소유권 상속 + 팟별 독립 인쇄 타이머 (2.5) | Phase 3 |
 | **5** | 직접 조작 권한 게이트 (이동/스킬/우선순위/스케줄/식단/이름) | Phase 4 |
 | **6** | 건물 소유권 + 건물 운용 규칙 (2.1, 2.3) | Phase 5 |
-| **7** | **연구 분리** (5.4) — 최대 난제 | Phase 6 |
+| **7** | **연구 분리** (5.4) — 코드 완료, 2인 실증 대기 (`wt/research`) | Phase 6 |
 | **8** | 세이브 / 로드 / 재접속 / 하드 싱크 후 소유권 보존 | Phase 7 |
 | **9** | 멀티플레이 UI — 소유자 표시, 색상 구분, 권한 거부 알림 | Phase 8 |
 | **10** | 오프라인 관리 · 전멸 복구 · 장시간 안정화 | Phase 9 |
@@ -369,7 +385,7 @@ MVP 최대 난제이며, 별도 Phase로 분리한다.
 |---|---|---|
 | **1** | **chore 격리 (§2.1 개정)** | **미착수. G1 이 뒤집히며 되살아난 최대 작업** |
 | 2 | 건물 소유권 (§2.3) | 미착수. chore 격리의 판정 근거이자 연구 분리의 전제 |
-| 3 | 연구 분리 (G2) | 미착수. 관문은 `Tech.IsComplete()` 하나로 확인됨 |
+| 3 | 연구 분리 (G2) | **코드 완료, 2인 실증 대기.** 플레이어별 상태·R1·R2·개별 연구 대상 구현. 분리 못 한 항목은 `game-internals.md` §13 끝 |
 | 4 | 팟별 독립 인쇄 타이머 (G4) | 미착수. `Immigration` 싱글톤 + `spawnIdx` 분리 |
 | ~~5~~ | ~~발신자 컨텍스트 + 권한 계층~~ | ✅ Phase 1·5 완료 |
 | ~~6~~ | ~~시작 지점 템플릿 스탬프 (G5)~~ | ✅ Phase 3b 완료 |
