@@ -12,6 +12,25 @@
 	{
 		public static IPermissionService Instance { get; } = new PermissionService(OwnershipRegistry.Instance);
 
+		/// <summary>
+		/// Raised on the host when a player's command is refused: (command, actor, target NetId).
+		/// Optional; used to tell the refused player why (see OwnershipNoticePatches).
+		/// </summary>
+		public static event System.Action<string, PlayerId, int> CommandRefused;
+
+		/// <summary>Reports a refusal to <see cref="CommandRefused"/>. Never throws.</summary>
+		public static void NotifyRefused(string command, PlayerId actor, int netId)
+		{
+			try
+			{
+				CommandRefused?.Invoke(command, actor, netId);
+			}
+			catch (System.Exception e)
+			{
+				ONI_Together.DebugTools.DebugConsole.LogWarning($"[Ownership] Refusal callback failed: {e.Message}");
+			}
+		}
+
 		private readonly IOwnershipRegistry _ownership;
 
 		public PermissionService(IOwnershipRegistry ownership)

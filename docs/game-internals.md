@@ -593,3 +593,107 @@ dist 브랜치도 구버전이라 2번째 PC 역시 같은 구버전을 설치�
 
 인쇄와 동일한 경로(`MinionStartingStats.Deliver`)로 팟을 스코프에 넣고 배달하면
 소유권 상속과 클라이언트 전파가 **기존 기능만으로** 해결된다. 새로 만든 것이 없다.
+
+---
+
+## 13. Phase 8–10 — 소유권 보존 · 멀티플레이 UI · 오프라인 처리 (wt/ui, 2026-12-12)
+
+> 코드는 빌드로만 확인했다. 게임 안 2인 실증은 아직이다. 아래 디컴파일 근거는 11월 게임 빌드로 다시 뽑은
+> `oni-decomp` 기준이다.
+
+### 13.1 Phase 8 점검 결과 — 소유권이 살아남는 경로
+
+| 경로 | 동작 | 판정 |
+|---|---|---|
+| 세이브 → 로드 | `OwnershipComponent` 의 `[Serialize]` 필드가 세이브에 실리고, `OnSpawn` 이 레지스트리에 `restore` 로 다시 올린다 | 정상 |
+| 하드 싱크 (클라이언트가 호스트 세이브 수신) | `SaveHelper` 가 `LoadScreen.DoLoad` 전에 `NetworkIdentityRegistry.Clear()` → 레지스트리 · 대기열 비움 → 새 객체가 `restore` 로 재등록 | 정상. 중복 없음 |
+| 세션 종료 | `NetworkIdentityRegistry.Clear()` 가 `OwnershipRegistry.Clear()` 와 `OwnershipSyncPacket.ClearPending()` 을 부른다 | 정상 |
+| 객체 파괴 | `OwnershipComponent.OnCleanUp` 이 자기 NetId 의 기록을 지운다 | 정상 (단, 아래 구멍 3) |
+
+메운 구멍:
+
+1. **같은 월드에서 다시 호스팅하면 소유권이 전부 사라졌다.** 세션을 멈추면 `Clear()` 로 레지스트리가 비는데,
+   월드는 그대로 떠 있어서 `OnSpawn` 이 다시 돌지 않는다. `GameServer.Start` 는 `RebuildFromScene()` 으로
+   NetId 색인만 되살린다. 그 결과 모든 객체가 "소유자 없음 = 누구나 조작 가능"이 됐다.
+   → `RebuildFromScene` postfix 에서 장면의 `OwnershipComponent` 를 전부 훑어 레지스트리를 다시 맞춘다
+   (`OwnershipReconciler`).
+2. **`BuildOrderOwnership.Clear()` 를 부르는 곳이 없었다.** 셀별 "누가 지으라고 했나" 기록이 다음 월드까지 남는다.
+   → `NetworkIdentityRegistry.Clear` postfix 에서 호출.
+3. **NetId 재지정 시 기록이 고아가 됐다.** 호스트가 세션 중 만든 객체는 클라이언트에서 먼저 임의 NetId 로
+   `OnSpawn` 한 뒤 `NetworkIdentity.OverrideNetId(호스트 id)` 로 바뀐다. 옛 id 로 올라간 기록은 영원히 남고,
+   호스트 id 로 대기 중인 `OwnershipSyncPacket` 은 `OnSpawn` 이 이미 지나서 영영 수거되지 않는다.
+   → `OverrideNetId` prefix/postfix 로 옛 기록을 지우고 새 id 로 `rekey` 등록, 대기열도 그때 수거.
+4. 위 1·3 의 안전망으로, 로드/재구성 후 한 번 **재조정**한다. 살아 있는 객체가 없는 기록만 지운다
+   (`NetworkIdentityRegistry.Exists` 가 거짓). 컴포넌트 없이 다른 기능이 직접 올린 기록은 건드리지 않는다.
+
+확인용 로그 (로드 직후 세션이 올라오고 3초 뒤, 그리고 재호스팅 시):
+
+```
+[Ownership] Summary context=load-host total=6 players=2 components=6 added=0 stale=0 | 7656...01(Alice): PrintingPod=1 Duplicant=2 | 7656...02(Bob): PrintingPod=1 Duplicant=2
+```
+
+`context` 는 `load-host` / `load-client`(하드 싱크 포함) / `rebuild`(같은 월드 재호스팅). 정상이라면
+호스트와 클라이언트의 플레이어별 숫자가 같고 `added=0 stale=0` 이다. `rebuild` 에서는 `added` 가 전체 수와
+같은 것이 정상이다(비워진 것을 다시 채웠으므로).
+
+### 13.2 Phase 9 — UI
+
+**플레이어 이름.** 업스트림의 `Utils.GetPlayerDisplayName(ulong)` 을 쓴다. 순서는
+`MultiplayerSession.KnownPlayerNames`(ClientReadyStatusPacket 이 채움) → `ConnectedPlayers[id].PlayerName`
+→ `"Player"`. 나간 플레이어는 이 목록에서 빠지므로 `OwnerLabels` 가 한 번 본 이름을 프로세스 수명 동안 기억하고,
+한 번도 못 본 소유자는 `Player #1234`(id 끝 네 자리)로 표시한다.
+
+**플레이어 색.** `PlayerColors` — PlayerId 를 splitmix64 로 섞어 색상(hue) 1024칸 중 하나를 고르고 채도 0.65 · 명도 1 로 고정.
+동기화도 저장도 필요 없다. Steam id 는 친구끼리 하위 비트만 다르므로 그대로 나누면 비슷한 색이 나온다 — 섞는 이유.
+
+**상세 패널.** `DetailsScreen.UpdateTitle()` (DetailsScreen.cs) 이 이름 아래 부제를 `TabTitle.SetSubText(...)` 로 쓴다
+(복제체는 `MinionResume.GetSkillsSubtitle()`, 그 외는 대개 빈 문자열 또는 `InfoDescription.subtitle`).
+postfix 에서 `TitleBar.subtextText.text` 앞에 색칠한 `Owner: 이름` 을 붙이고 툴팁을 단다. `Refresh(GameObject)` 가
+`UpdateTitle` 을 부르므로 선택할 때마다 갱신된다. 호스트에서는 접속 목록에 없는 소유자에 `(offline)` 을 붙인다
+(클라이언트의 접속 목록은 신뢰하지 않음).
+
+**호버 카드.** `SelectToolHoverTextCard.UpdateHoverElements(List<KSelectable>)` 가 객체마다 제목을
+`GameUtil.GetUnitFormattedName(go, upperName: true)` 로 만든다(파일 안 유일한 호출). `UpdateHoverElements` 동안만 켜지는
+플래그를 두고, 그 사이의 `GetUnitFormattedName(GameObject, bool)` 결과 뒤에 색칠한 `[소유자]` 를 붙인다.
+
+**거부 알림.** 호스트의 `DuplicantControlPermissionPatches.Allow` 가 거부하면 `PermissionService.NotifyRefused` →
+(`CommandRefused` 이벤트) → `PermissionRefusedPacket{Command, NetId, OwnerId}` 를 보낸 사람에게만 전송.
+클라이언트는 대상 머리 위에 `PopFXManager.SpawnFX(sprite_Negative, ...)` 빨간 팝업 + 채팅 시스템 메시지
+(`OxySyncChat.AddSystemMessage`). 같은 대상 · 같은 명령은 2초 안에 한 번만.
+
+**클라이언트 UI 차단 (편의용, 호스트가 여전히 최종 판정).** 클라이언트에서만, 남의 복제체에 대해:
+
+| UI | 패치 지점 (디컴파일) | 동작 |
+|---|---|---|
+| 이동 명령 | `MoveToLocationTool.Activate(Navigator)` / `Activate(Movable)` | 도구 활성화 자체를 막고 알림 |
+| 스킬 | `SkillWidget.OnPointerClick(PointerEventData)` → `skillsScreen.GetMinionIdentity(CurrentlySelectedMinion, ...)` | 클릭 무시, `Negative` 효과음 + 알림 |
+| 우선순위 | `JobsTableScreen.ChangePersonalPriority(object,int)` · `ChangeColumnPriority` · `ChangeRowPriority` · `OnResetSettingsClicked` 범위 안의 `ChoreConsumer.SetPersonalPriority` | 남의 복제체 값 변경만 건너뜀, 화면당 알림 1회 |
+
+우선순위는 업스트림 `ChoreConsumerPatch`(SetPersonalPriority postfix)가 클라이언트 값을 먼저 바꾸고 호스트로 보내는 구조라,
+막지 않으면 클라이언트 화면만 바뀐 채 호스트와 어긋난다. 원본을 건너뛸 때 `DuplicantPriorityPacket.IsApplying` 을
+잠시 켜서 업스트림 postfix 의 전송도 막고, 우선순위 Last 인 postfix 에서 되돌린다.
+
+호스트 UI 는 막지 않는다 — 호스트가 직접 내린 명령은 권한 검사를 받지 않는다는 기존 규칙(§10)과 맞춘 것.
+
+### 13.3 Phase 10 — 오프라인
+
+- 이탈 시 소유권을 옮기거나 지우는 코드는 없다. `OwnershipRegistry.Transfer` · `OwnershipComponent.Revoke` 의
+  호출처는 소유권 폴더 밖에 없다.
+- 이탈한 플레이어의 복제체는 평소처럼 자율 행동(호흡 · 식사 · 수면 · 일감)한다. 권한 게이트는 직접 명령에만 걸려 있다.
+- 남이 명령할 수 없다: `PermissionService.MayAct` 는 기록된 소유자와 비교할 뿐 접속 여부를 보지 않는다.
+- 같은 Steam id 로 돌아오면 `PlayerId` 가 같으므로 바로 다시 조작 가능.
+- 로그 (`SteamLobby.OnLobbyChatUpdate` · `ExternalTransportServer` 가 쏘는 `MP_HASHES.OnPlayerLeft` / `OnPlayerJoined` 구독):
+
+```
+[Ownership] Player left: Bob(7656...02) owns 3 object(s) (PrintingPod=1 Duplicant=2); ownership kept, duplicants continue autonomously, direct control locked to owner
+[Ownership] Player joined: Bob(7656...02) owns 3 object(s) (PrintingPod=1 Duplicant=2); owner regains control
+```
+
+주의: LAN(LiteNetLib) 경로의 플레이어 id 가 재접속 사이에 유지되는지는 확인하지 않았다. Steam 경로는 Steam id 라 유지된다.
+
+### 13.4 하지 않은 것
+
+- 스케줄 · 식단 · 이름 변경 UI 차단 (호스트 쪽 게이트도 아직 없음).
+- 같은 NetId 를 두 살아 있는 객체가 공유할 때(해시 충돌) 한쪽 `OnCleanUp` 이 다른 쪽 기록을 지우는 문제 —
+  청사진과 완성 건물은 프리팹 id · 레이어가 달라 NetId 가 다르므로 실사용 경로는 아니라고 판단, 재조정이 다음 로드 때 복구한다.
+- 전멸 복구 · 장시간 안정화.
