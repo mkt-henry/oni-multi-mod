@@ -241,6 +241,14 @@ namespace ONI_Together
 				}
 
 			}
+			public class HOSTWORLDCHOICE
+			{
+				public static LocString TITLE = "Host World";
+				public static LocString TEXT = "Start a new world or load a save?";
+				public static LocString NEW_WORLD = "New World";
+				public static LocString LOAD_SAVE = "Load Save";
+				public static LocString CANCEL = "Cancel";
+			}
 			public class HOSTLOBBYCONFIGSCREEN
 			{
 				public static LocString HOST_LOBBY_SETTINGS = "Host Lobby Settings";

@@ -1358,22 +1358,7 @@ namespace ONI_Together.UI
             else
             {
                 MultiplayerSession.ShouldHostAfterLoad = true;
-
-                string saveForCurrentDlc = SaveLoader.GetLatestSaveForCurrentDLC();
-                bool hasVersionCompatibleSave = !string.IsNullOrEmpty(saveForCurrentDlc)
-                    && File.Exists(saveForCurrentDlc);
-
-                if (hasVersionCompatibleSave)
-                {
-                    DebugConsole.Log("[UnityMultiplayerScreen/StartHostingCustomGame] Loading existing save.");
-                    MainMenu.Instance?.LoadGame();
-                    RegisterOnExitLoadScreenTriggers();
-                }
-                else
-                {
-                    DebugConsole.Log("[UnityMultiplayerScreen/StartHostingCustomGame] Starting new game.");
-                    MainMenu.Instance?.NewGame();
-                }
+                ChooseWorldToHost();
             }
 
             Show(false);

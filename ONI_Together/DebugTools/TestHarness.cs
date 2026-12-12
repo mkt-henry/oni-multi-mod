@@ -173,7 +173,7 @@ namespace ONI_Together.DebugTools
 		///  dig CELL | cancel CELL | deconstruct CELL | sweep CELL | sweepitem CELL | unsweepitem CELL
 		///  build PREFAB CELL ELEMENT [ORIENTATION 0-3] | prio CELL VALUE | speed 0-3 | pause | unpause
 		///  camera CELL | dump NAME X0 Y0 X1 Y1 | dupes NAME | hardsync | fps N
-		///  log TEXT | status | xy CELL | dumpc NAME CELL RADIUS | items CELL | quit
+		///  log TEXT | status | xy CELL | dumpc NAME CELL RADIUS | items CELL | quit | join IP [PORT]
 		/// </summary>
 		private static string Execute(string line)
 		{
@@ -236,6 +236,21 @@ namespace ONI_Together.DebugTools
 						sb.Append(Describe(go)).Append(clearable != null && clearable.isMarkedForClear ? " [sweep]" : "").Append("; ");
 					}
 					return sb.Length > 0 ? sb.ToString() : "no items";
+				}
+				case "join":
+				{
+					// join IP PORT : connect to a LAN (LiteNetLib) host from the main menu,
+					// so a client can retry without restarting the game.
+					if (Utils.IsInGame() || MultiplayerSession.InActiveSession)
+						return "refused: already in a game or session";
+					string ip = a[1];
+					int port = a.Length >= 3 ? int.Parse(a[2]) : 8080;
+					Configuration.Instance.Host.LanSettings.Transport = LanTransportType.LiteNetLib;
+					NetworkConfig.UpdateLanTransport();
+					Configuration.Instance.Client.LanSettings.Ip = ip;
+					Configuration.Instance.Client.LanSettings.Port = port;
+					GameClient.ConnectToHost(ip: ip, port: port);
+					return $"connecting to {ip}:{port}";
 				}
 				case "log":
 					return "logged";
