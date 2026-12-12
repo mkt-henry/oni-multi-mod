@@ -2,7 +2,7 @@
 using ONI_Together.Networking;
 using ONI_Together.Networking.Ownership;
 using ONI_Together.Networking.Packets.DuplicantActions;
-using ONI_Together.Networking.Packets.Tools.Move;
+using ONI_Together.Networking.OxySync.Components.Tools;
 using Shared.Profiling;
 
 namespace ONI_Together.Patches.Permissions
@@ -52,11 +52,16 @@ namespace ONI_Together.Patches.Permissions
 			return false;
 		}
 
-		[HarmonyPatch(typeof(MoveToLocationPacket), nameof(MoveToLocationPacket.OnDispatched))]
+		/// <remarks>
+		/// Upstream v0.8 replaced MoveToLocationPacket with an OxySync command. A client's move order
+		/// reaches the host as <c>CmdHostMoveToLocation</c>, dispatched from the command packet, so
+		/// <see cref="PacketContext"/> still names the sender.
+		/// </remarks>
+		[HarmonyPatch(typeof(MoveToLocationToolSyncer), "CmdHostMoveToLocation")]
 		public static class MovePermission
 		{
-			public static bool Prefix(MoveToLocationPacket __instance)
-				=> Allow("move", __instance.TargetNetId);
+			public static bool Prefix(int targetNetId)
+				=> Allow("move", targetNetId);
 		}
 
 		[HarmonyPatch(typeof(SkillMasteryPacket), nameof(SkillMasteryPacket.OnDispatched))]
