@@ -48,6 +48,16 @@ namespace ONI_Together.Networking.Ownership
 				$"actor={actor.Value} owner={owner.Value}");
 		}
 
+		/// <summary>
+		/// Records a build order the host refused because the player has not researched the building (plan R2).
+		/// </summary>
+		public static void DeniedBuild(string command, PlayerId actor, string buildingDefId, string reason)
+		{
+			DebugConsole.LogWarning(
+				$"{Prefix} action=denied command={command} def={buildingDefId} " +
+				$"actor={actor.Value} reason={reason}");
+		}
+
 		private static string Build(
 			string action,
 			int netId,
