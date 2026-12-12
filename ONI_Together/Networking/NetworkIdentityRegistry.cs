@@ -184,6 +184,8 @@ namespace ONI_Together.Networking
 			// Left behind, records from one world would still be answering lookups in the next.
 			Ownership.OwnershipRegistry.Instance.Clear();
 			Packets.World.OwnershipSyncPacket.ClearPending();
+			Ownership.OwnedBuildingIndex.Clear();
+			Ownership.BuildOrderOwnership.Clear();
 			PacketSenderDiagnostics.Clear();
 			Patches.GamePatches.BuildStampPatch.Reset();
 			Patches.GamePatches.PlayerStartingAreaPatch.Reset();

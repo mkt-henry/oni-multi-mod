@@ -47,6 +47,17 @@ namespace ONI_Together.Networking.Ownership
 
 			base.OnSpawn();
 
+			// Buildings carry this component from their prefab (see BuildingOwnershipPatches) but only
+			// get a NetworkIdentity on demand. An owned one needs it before it can be keyed by NetId.
+			if (GetComponent<BuildingComplete>() != null)
+			{
+				if (MultiplayerSession.IsClient)
+					OwnedBuildingIndex.Track(this);
+
+				if (HasOwner || (MultiplayerSession.IsClient && OwnedBuildingIndex.HasPendingSync(this)))
+					EnsureIdentity();
+			}
+
 			// Ownership the host decided may have arrived before this object existed - see
 			// OwnershipSyncPacket. Claim it now, in preference to whatever was serialised, because it
 			// is the more recent statement of who owns this.
@@ -139,7 +150,18 @@ namespace ONI_Together.Networking.Ownership
 			if (TryGetNetId(out int netId))
 				OwnershipRegistry.Instance.Remove(netId);
 
+			OwnedBuildingIndex.Untrack(this);
+
 			base.OnCleanUp();
+		}
+
+		/// <summary>
+		/// Gives this object a NetworkIdentity if it has none, so ownership can be keyed by NetId.
+		/// Buildings resolve to their deterministic cell-based id, which is the same on host and client.
+		/// </summary>
+		public void EnsureIdentity()
+		{
+			gameObject.AddOrGet<NetworkIdentity>().RegisterIdentity();
 		}
 
 		private bool PublishToRegistry(string origin)

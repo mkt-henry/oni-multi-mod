@@ -593,3 +593,126 @@ dist 브랜치도 구버전이라 2번째 PC 역시 같은 구버전을 설치�
 
 인쇄와 동일한 경로(`MinionStartingStats.Deliver`)로 팟을 스코프에 넣고 배달하면
 소유권 상속과 클라이언트 전파가 **기존 기능만으로** 해결된다. 새로 만든 것이 없다.
+
+---
+
+## 13. Phase 6 — 건물 소유권 + 일감 격리 훅 (구현, 2인 실증 대기)
+
+브랜치 `wt/chores`. 디컴파일은 11월 빌드(`C:\dev\project\oni-decomp\Assembly-CSharp`) 기준이며,
+아래 줄 번호는 모두 그 판에서 확인한 것이다.
+
+### 일감 격리: 전제조건 하나로 충분한 이유
+
+- **모든 chore 는 `StandardChoreBase` 생성자를 지난다** (`StandardChoreBase.cs:203`). 게임도 여기서
+  `IsValid`(229행)·`IsPermitted`·`IsPreemptable` 등 표준 전제조건을 붙인다. 14인자 생성자에 postfix 를 걸어
+  `ONIT_IsErrandOwner` 를 추가했다 (`ErrandIsolationPatches.AddPreconditionPatch`).
+- **chore 선택은 호스트에서만 돈다.** 클라이언트는 복제체의 `ChoreConsumer` 를 끈다
+  (`MinionMultiplayerInitializer`). 따라서 판정은 호스트 한 곳에만 있으면 된다.
+- `Chore.Precondition` 은 `sortOrder` 순으로 평가된다. `FetchChore.IsFetchTargetAvailable`(`FetchChore.cs:65`,
+  등록 366행)이 `context.data` 에 고른 물건을 채우므로, 우리 전제조건은 `sortOrder = 20000` 으로 그 뒤에 둔다.
+  `canExecuteOnAnyThread = false` — 컴포넌트를 읽기 때문이다. 모든 chore 에 이미 메인스레드 전용 전제조건이
+  있어 추가 패스는 생기지 않는다.
+- 청소(sweep)는 별도 chore 가 아니다. `ClearableManager.CollectChores`(`ClearableManager.cs:82`)가 목적지
+  `FetchChore` 의 context 를 만들고 `data` 에 표시된 `Pickupable` 을 넣는다. 그래서 운반 판정에서
+  "그 물건에 걸린 청소 지시자"를 함께 본다.
+- `FetchChore.gameObject` 는 **목적지**(저장고·건설 중 청사진)다. 운반 = 목적지 소유자 규칙이 그대로 성립한다.
+
+판정 = `ErrandRules.MayPerform(복제체 소유자, 예외 여부, 대상 주장, 청소 주장, 출처 주장)`.
+주장(claim)이 하나라도 다른 플레이어면 거부, 아무도 주장하지 않으면 개방.
+
+| 주장 | 출처 |
+|---|---|
+| 대상 | 대상에 기록된 지시자(해당 chore 종류에 한함) → 없으면 대상 건물/저장고 소유자 → 식물이면 `ReceptacleMonitor.GetReceptacle()` 화분 소유자 |
+| 청소 | `Clearable.isMarkedForClear` 가 참일 때 그 물건의 Clear 지시자 |
+| 출처 | `pickup.storage` 의 소유자 (남의 냉장고에서 꺼내 먹기 방지) |
+
+예외: chore id `Deconstruct`/`Demolish`(`Database/ChoreTypes.cs:439-440`), 무소유 복제체, 복제체 자신이
+대상인 경우(욕구·구조). `OwnershipType.Duplicant` 는 주장으로 취급하지 않는다.
+
+### 전제조건만으로는 부족한 곳: 물건 고르기
+
+전제조건은 **이미 고른** 물건을 거절할 뿐이다. 가장 가까운 음식이 남의 냉장고에 있으면 그 복제체는 계속
+못 먹는다. 그래서 고르는 단계에서 남의 저장고를 뺀다.
+
+- 식사: `ClosestEdibleSensor`(21·33행) → `FetchManager.FindEdibleFetchTarget(Storage, HashSet<Tag>, Tag[])`
+  (`FetchManager.cs:548`) → `IsFetchablePickup_Exclude(..., Tag[], Storage destination)`(511행).
+  목적지 `Storage` 가 먹는 복제체 자신이므로 그걸로 소유자를 잡는다.
+- 운반: `FetchChore.FindFetchTarget(ChoreConsumerState)`(`FetchChore.cs:214`) → `FetchManager.IsFetchablePickup`(427행).
+- `[ThreadStatic]` 스코프로 "지금 고르는 복제체의 소유자"를 들고, 필터 postfix 가 남의 출처를 `false` 로 바꾼다.
+
+### 누가 지시했는가 (지시자 기록)
+
+모든 훅은 툴이 아니라 **표시를 실제로 남기는 게임 메서드**의 postfix 다. 원격 지시(패킷 디스패치 →
+`PacketContext` 발신자)와 호스트 자신의 입력이 같은 경로로 들어온다.
+
+| 일감 | 패치 대상 | 비고 |
+|---|---|---|
+| 건설 | `BuildingDef.Instantiate`(`BuildingDef.cs:580`) | BuildTool·BaseUtilityBuildTool·타일 교체 공통. 유틸리티·브리지(`BuildLocationRule.Conduit/WireBridge/LogicBridge`)는 기록 안 함 |
+| 굴착 | `DigTool.PlaceDig`(`DigTool.cs:45`, static) | 반환값이 표시 오브젝트 |
+| 걸레질 | `MopTool.OnDragTool` | `Grid.Objects[cell, 8]` 에 `MopPlacer` 를 새로 넣었을 때만(46·53행) |
+| 청소 | `Clearable.MarkForClear` / `CancelClearing` | `restoringFromSave` 는 무시 |
+| 수확 | `HarvestDesignatable.SetHarvestWhenReady(bool)` | false 면 기록 삭제 |
+| 뽑기 | `Uprootable.MarkForUproot` | |
+| 포획 | `Capturable.MarkForCapture(bool, PrioritySetting, bool)` | 1인자 오버로드가 여기로 위임 |
+| 공격 | `FactionAlignment.SetPlayerTargeted(bool)` | |
+| 소독 | `Disinfectable.MarkForDisinfect` | |
+| 배관 비우기 | `EmptyConduitWorkable.MarkForEmptying` | chore 타입은 `EmptyStorage`(`EmptyConduitWorkable.cs:141`) |
+
+**호스트 자신의 입력 판별.** 호스트의 클릭에는 `PacketContext` 발신자가 없다. `PlayerController.OnKeyDown`·
+`OnKeyUp`·`Update`(드래그 중 매 프레임)와 `KButton.SignalClick`(유저 메뉴 버튼: 수확·소독·비우기·포획)을
+prefix/finalizer 로 감싸 `OrderAttribution` 깊이 카운터를 올린다. 이 범위 밖에서 게임이 스스로 남긴 표시
+(자동 수확, 로드 복원 등)는 귀속하지 않는다. 즉 무소유 = 개방이다.
+
+### 지시자 저장: 왜 `SaveGame` 에 붙였나
+
+- `SaveLoadRoot.LoadInternal` 은 **인스턴스에 이미 있는 컴포넌트만** 채운다. 없는 선택 컴포넌트는
+  `Type.GetType(m_optionalComponentTypeNames[i])`(`SaveLoadRoot.cs:274`)로 찾는데, 모드 어셈블리 타입은
+  어셈블리 한정 이름 없이는 해석되지 않을 수 있다. 런타임에 `AddComponent` 한 모드 컴포넌트에 기대면
+  로드 후 조용히 사라질 위험이 있다.
+- 그래서 일감 지시자는 `SaveGame` 오브젝트에 붙인 `ErrandOrderStore` 하나에 모은다(`SaveGame.OnPrefabInit`
+  postfix: 저장된 컴포넌트가 읽히기 전에 이미 존재한다). 키는 `KPrefabID.InstanceID`(세이브/로드 간 안정).
+  `[Serialize] List<int>/List<ulong>/List<int>` 병렬 리스트로, `EntombedItemManager` 와 같은 패턴이다.
+  `[OnSerializing]` 에서 `KPrefabIDTracker.Get().GetInstance(id) == null` 인 항목을 정리한다.
+
+### 건물 소유권: 완공 시점 잡기
+
+- `Constructable.FinishConstruction`(`Constructable.cs:231`, private)은 완공 건물을 지역 변수로만 들고 있다.
+  내부에서 `BuildingDef.Build(cell, orientation, storage, tags, temp, facadeID, playsound, timeBuilt)` 8인자
+  오버로드(`BuildingDef.cs:448`)를 부른다(`Constructable.cs:267`). 7인자 오버로드(458행)는 별개 구현이고
+  여기서는 쓰이지 않는다.
+- 그래서 FinishConstruction prefix 에서 지시자를 `[ThreadStatic]` 로 열고, `Build` 8인자 postfix 가 **한 번만**
+  소비한다. 지시자는 청사진의 Build 기록, 없으면 `BuildOrderOwnership`(셀 기준)이다. 셀 계산은
+  FinishConstruction 과 같은 `Grid.PosToCell(transform.GetLocalPosition())`.
+- 세이브 보존: `BuildingLoader.CreateBuildingComplete`(`BuildingLoader.cs:196`, 인스턴스 메서드) postfix 로
+  소유 가능한 **프리팹**에 `OwnershipComponent` 를 미리 붙인다. 로드할 때 채울 컴포넌트가 이미 있는 셈이다.
+  소유자가 비어 있으면 아무것도 하지 않는다(싱글플레이 세이브에도 들어가지만 무해).
+- 소유 대상 제외: `isUtility`(배관·전선), `IsTilePiece`(타일), 브리지. 공유 네트워크 예외(§2.1).
+  저장고 판정은 `StorageLocker`/`Refrigerator`/`RationBox` → `OwnershipType.Storage`, 그 외는 `Building`.
+
+### 클라이언트 동기화: NetworkIdentity 가 없는 건물
+
+업스트림 `BuildingSpawnPatch` 는 일부 건물에만 `NetworkIdentity` 를 붙인다. 소유 건물은 호스트가 완공 시
+`RegisterIdentity()` 로 결정적 NetId(`NetIdHelper.GetDeterministicBuildingId` = 셀·프리팹·레이어 해시)를 받는다.
+클라이언트에서는 같은 건물에 아직 identity 가 없을 수 있다. `OwnedBuildingIndex` 가 결정적 NetId →
+`OwnershipComponent` 를 기억해서, `OwnershipSyncPacket` 이 먼저 오든 건물이 먼저 생기든 두 순서를 다 처리한다.
+
+### 설정 게이트
+
+`DuplicantControlPermissionPatches` 와 같은 모양이다(호스트, 패킷 prefix, `PermissionService.CanConfigureBuilding`).
+
+| command | 대상 |
+|---|---|
+| `config` | `BuildingConfigPacket.OnDispatched` (사이드 스크린 설정 전부) |
+| `assign` / `assign-duplicant` | `AssignmentPacket.OnDispatched` |
+| `copy-settings` | `CopySettingsToolPacket.OnDispatched` (대상 건물 기준) |
+| `rename` | `UserNameableChangePacket.OnDispatched` |
+| `priority` | `Prioritizable.SetMasterPriority`. 발신자 컨텍스트가 있을 때만. 모든 우선순위 경로의 종착점 |
+| `cancel-construct` | `BuildingActionPacket` 중 `CancelConstruct` 만. 해체는 개방 |
+
+### 알려진 한계
+
+- 즉시 건설/샌드박스로 생긴 건물은 `FinishConstruction` 을 거치지 않아 무소유.
+- `FetchAreaChore` 가 근처 운반을 묶어 가져갈 때 묶인 운반 각각은 다시 판정되지 않는다.
+- 침대 등 자동 배정(`Assignable` 자동 배정)은 게이트 밖.
+- 드래그 취소 도구(`CancelPacket`)는 게이트 밖. 남의 굴착 표시를 지울 수 있다.
+- 거부된 설정/우선순위는 보낸 클라이언트 화면에서만 바뀐 것처럼 보인다(되돌림 패킷 없음, Phase 9 UI).
