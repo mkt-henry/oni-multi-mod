@@ -1,10 +1,12 @@
-﻿# Test PC package
+# Test PC package
 
 Built mod for the second test machine. Binaries live here on purpose so a
 machine with no build tooling can install from a zip. Replaced wholesale on
 every deploy - whatever is here is the current build.
 
-    2026-08-01 22:37  feature/starting-area-placement@1af57ba
+    2026-12-12 15:45  dev/split-colony@c0e930e7
+
+Requires the November 2026 game update (Steam build 27244950 or later).
 
 ## Install
 
